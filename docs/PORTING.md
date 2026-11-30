@@ -1,77 +1,79 @@
-# Porting VidBox to Linux and macOS
+# VidBox on Windows, Linux and macOS
 
-VidBox builds and packages on Windows, Linux and macOS. Only Windows has the video engine so far. On Linux and macOS
-the app starts, loads and saves settings, and shows a banner saying the video engine is not ported yet.
+The engine (`src/`) is one portable core plus a backend per platform. This page lists what each platform uses,
+how to build it, and what is still missing or untested.
 
-This page covers what is done, how the code is laid out for the port, and what each backend still needs.
+## Layout
 
-## What is in place
+| Part | File(s) | Windows | Linux | macOS |
+|---|---|---|---|---|
+| C API, engine thread | `vidbox_api.cpp` | shared | shared | shared |
+| Sources, pacing, input logic | `core.cpp`, `kvm.cpp`, `kvmaudio.cpp`, `pipeline.cpp`, `decoder.cpp` | shared | shared | shared |
+| GPU memory + kernels (`gpu/gpu.h`) | `gpu/gpu_cuda.cpp` + `gpu/kernels.cu`, or `platform/macos/gpu_metal.mm` | CUDA | CUDA | Metal compute (shared-memory buffers) |
+| H.264 decode | `decoder.cpp` (FFmpeg) | NVDEC | NVDEC | VideoToolbox |
+| Video view + input (`host.h`) | `platform/<os>/host_*` | child HWND | child X11 window, XInput2 raw motion | NSView with a CAMetalLayer |
+| Renderer (`renderer.h`) | `platform/<os>/renderer_*` | D3D11 + CUDA interop | OpenGL/GLX + CUDA interop | Metal |
+| HTTPS / WebSocket (`net.h`) | `platform/win32/net_winhttp.cpp`, `platform/posix/net_openssl.cpp` | WinHTTP | OpenSSL | OpenSSL |
+| Capture card (`capture.h`) | `platform/<os>/capture_*` | Media Foundation | V4L2 | AVFoundation |
+| Audio (`audio.h`) | `platform/win32/audio_wasapi.cpp`, `platform/posix/audio_miniaudio.cpp` | WASAPI | miniaudio (PulseAudio/PipeWire, ALSA) | miniaudio (CoreAudio) |
+| Frame generation, super resolution (`vfx.h`) | `vfx_nvidia.cpp`, `platform/macos/vfx_apple.mm`, `vfx_none.cpp` | NVIDIA Video Effects | NVIDIA Video Effects if built with the Linux SDK, else none | VideoToolbox frame interpolation (macOS 15.4+), super resolution (macOS 26+) |
+| Remembered password | `platform/win32/platform_win32.cpp`, `platform/linux/secret_libsecret.cpp`, `platform/macos/secret_keychain.mm` | DPAPI | Secret Service (libsecret, loaded at run time) | Keychain |
+| Key codes → `KeyboardEvent.code` | `platform/<os>/keymap_*` | scan codes | evdev codes | virtual key codes |
 
-| Area | State |
-|---|---|
-| Build | `CMakeLists.txt` picks an engine backend with `VIDBOX_ENGINE` (`windows`, or `unsupported` on other platforms). `CMakePresets.json` has `windows`, `linux` and `macos` presets. `build.sh` builds and packages on Linux and macOS, and `build.cmd` is unchanged on Windows. |
-| C API | `src/vidbox_api.h` no longer includes `<windows.h>`. Handles are `vb_native_handle` (`void*`): an HWND, an X11 window or an NSView. Exports use `visibility("default")` on GCC/Clang. The ABI is unchanged on Windows, so `VB_API_VERSION` is still 1. |
-| Platform layer | `src/common.{h,cpp}` is portable: clock, log, base64, URL encoding, and paths as `std::filesystem::path`. The OS-specific parts are in `src/platform/platform_win32.cpp` (DPAPI, Known Folders) and `src/platform/platform_posix.cpp` (XDG / Application Support, `/proc/self/exe` / `_NSGetExecutablePath`). |
-| Portable engine code | `settings.cpp` (std::filesystem). `kvmaudio.cpp` no longer uses CryptoAPI for base64. |
-| Stub engine | `src/platform/engine_unsupported.cpp` implements the whole C API. Settings work and the state has the same JSON shape as on Windows. Video, audio and sessions report that they are unavailable. |
-| UI | Builds for `win-x64`, `linux-x64`, `linux-arm64`, `osx-arm64` and `osx-x64` (the runtime id defaults to the host's). Loads `VidBoxCore` by its platform name. Log and settings paths come from `Native/Paths.cs`, which mirrors the native `AppDataDir()`. `VideoHost` passes HWND, XID or NSView. The Win32 calls in `MainWindow` (DWM, `GetCursorPos`) run only on Windows. On macOS the window uses the system buttons. |
-| Packaging | `scripts/package.sh` builds `VidBox-<ver>-linux-<arch>.tar.gz` (with a `.desktop` file) or `VidBox-<ver>-osx-<arch>.zip` (an ad-hoc signed `VidBox.app`, from `packaging/macos/Info.plist`). |
-| CI | `.github/workflows/cross-platform.yml` builds and packages linux-x64, linux-arm64, osx-arm64 and osx-x64 on every push and PR. |
+Settings and logs: `%APPDATA%\VidBox` (Windows), `~/.config/VidBox` (Linux, or `$XDG_CONFIG_HOME/VidBox`),
+`~/Library/Application Support/VidBox` (macOS). A password remembered on one platform can't be read on another:
+log in again.
 
-Settings and logs:
+`src/platform/engine_unsupported.cpp` is still available (`./build.sh --unsupported`, or
+`-DVIDBOX_ENGINE=unsupported`): the app and its settings without the engine, with no dependencies beyond a compiler.
 
-| Platform | Folder |
-|---|---|
-| Windows | `%APPDATA%\VidBox` |
-| macOS | `~/Library/Application Support/VidBox` |
-| Linux | `$XDG_CONFIG_HOME/VidBox` (default `~/.config/VidBox`) |
+## Requirements
 
-## Backend map
+### Linux
 
-Every Windows-only file and what it needs on the other two platforms. "Portable" means the file already builds with
-CUDA on Linux, or needs only small changes.
+- An NVIDIA GPU with the proprietary driver (NVDEC, CUDA, and OpenGL on that GPU). On a laptop with two GPUs,
+  start VidBox with `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia`.
+- X11, or Wayland with XWayland (Avalonia and the video window both run on X11).
+- To build: CUDA Toolkit 12.8 or later, the .NET 10 SDK, and (Debian/Ubuntu names)
+  `cmake ninja-build g++ make nasm pkg-config git curl zip unzip libx11-dev libxi-dev libxrandr-dev libgl-dev libglx-dev mesa-common-dev libsecret-1-dev`.
+- Capture cards: your user must be in the `video` group.
+- Frame generation and super resolution need NVIDIA's Video Effects SDK for Linux. It must include those
+  features. Build with `VIDBOX_NVVFX_DIR=<sdk> ./build.sh`, and put its `lib/` (with the models) in `vfx/` next
+  to the app. Without the SDK the build still works, and both features show as unavailable.
 
-| Windows file (API) | Linux | macOS (no CUDA, no NVIDIA) |
-|---|---|---|
-| `renderer.cpp` (D3D11 + DXGI swap chain, CUDA–D3D interop, waitable swap chain) | Vulkan swap chain on the X11 child window, with CUDA–Vulkan interop (`cudaImportExternalMemory`). OpenGL with `cudaGraphicsGLRegisterImage` is simpler but paces less precisely. | Metal (`CAMetalLayer` on an NSView). Every GPU step below has to move from CUDA to Metal. |
-| `decoder.cpp` (FFmpeg + NVDEC) | Portable: FFmpeg's CUDA hwaccel works the same way. Link against the system FFmpeg or a build like BtbN's, found with pkg-config. | FFmpeg's `videotoolbox` hwaccel, which outputs CVPixelBuffers that Metal can use directly. |
-| `kernels.cu` (NV12/YUY2 → RGBA, duplicate-frame detection) | Portable (CUDA). | Rewrite as Metal compute shaders. |
-| `vfx.cpp` (NVIDIA Video Effects: frame generation, super resolution) | NVIDIA publishes a Linux Video Effects SDK. First check that the frame generation feature exists for Linux. Then replace `SetDllDirectoryA` and `LoadLibraryExA` with `dlopen`, and look for `libVideoFX.so` / `vfx/lib`. | No NVIDIA SDK. Options: MetalFX spatial upscaling for super resolution, and MetalFX frame interpolation (macOS 26+) for frame generation. Otherwise turn both off. |
-| `pipeline.cpp` | Portable (CUDA). | Depends on the Metal rewrite of the kernels and decoder. |
-| `capture.cpp` (Media Foundation source reader) | V4L2, or FFmpeg's `libavdevice` `v4l2` input. | AVFoundation (`AVCaptureSession`). `Info.plist` already has the camera usage string. |
-| `audio.cpp` (WASAPI capture → default output) | One cross-platform library for both platforms, such as miniaudio (single header, PipeWire/PulseAudio/ALSA). | miniaudio (CoreAudio). `Info.plist` already has the microphone usage string. |
-| `net.cpp` (WinHTTP: HTTPS, WebSocket, pinning the certificate's SHA-256) | One OpenSSL-based client for all three platforms. OpenSSL already comes in through vcpkg for libdatachannel. Keep the `net.h` interface but drop `HINTERNET`. The certificate pin needs a custom verify callback (SHA-256 of the DER certificate). | Same as Linux. |
-| `kvm.cpp` | Mostly portable. Replace `Sleep` with `std::this_thread::sleep_for`, and change `Api(const wchar_t* method)` to `const char*`. | Same as Linux. |
-| `kvmaudio.cpp` (libdatachannel, FFmpeg Opus) | Portable once `net.h` is portable. Add the vcpkg triplets `x64-linux` / `arm64-osx`, or use system packages. | Same as Linux. |
-| `input.cpp` (Win32 VK → `KeyboardEvent.code`) | Optional: let the UI send keys. Avalonia's `PhysicalKey` names match `KeyboardEvent.code` (`KeyA`, `Enter`, `ControlLeft`). That needs one more `vb_command` (`{"cmd":"key","code":"KeyA","down":true}`), but no native key tables. The video view would then need to pass keyboard focus to Avalonia. | Same as Linux. |
-| `core.cpp` (Win32 messages for mouse and keyboard over the video) | The input handlers need a portable event type in place of `HWND/UINT/WPARAM/LPARAM`. | Same as Linux. |
-| `vidbox_api.cpp` (engine thread, Win32 message pump, child window) | X11 child window (`XCreateWindow` + `XReparentWindow` under the XID that Avalonia passes). Wayland has no foreign child windows. Avalonia runs through XWayland there, which is enough. | An NSView added as a subview of the NSView that Avalonia passes. AppKit calls must run on the main thread. |
-| `common`'s `ProtectString` (DPAPI) | libsecret (Secret Service). `CanProtectStrings()` returns false until then, and the password is not remembered. | Keychain (`SecItemAdd` / `SecItemCopyMatching`). |
+### macOS
 
-A suggested order: `net.cpp`, then `kvm.cpp` / `kvmaudio.cpp`, then the password store. That gives a KVM session
-with audio and no video. Then the renderer and `vidbox_api.cpp` (video), then capture and audio. Frame generation
-and super resolution come last. At each step, add the ported files to the backend in `CMakeLists.txt` in place of
-`engine_unsupported.cpp`.
+- macOS 13 or later, on Apple silicon or Intel. Frame generation needs macOS 15.4. Super resolution needs
+  macOS 26 and a build made with the macOS 26 SDK.
+- To build: the Xcode command line tools, the .NET 10 SDK, and `brew install cmake ninja nasm pkg-config`.
+- macOS asks for camera access (the capture card) and microphone access (its audio) the first time they are used.
 
-## UI items
-
-- **Icon font.** `App.axaml` uses *Segoe Fluent Icons / Segoe MDL2 Assets* (`VbIcons`). These fonts ship only with
-  Windows and cannot be redistributed, so icons show as empty boxes on Linux and macOS. Change to an open icon font
-  with a permissive license (for example Fluent UI System Icons, MIT, which has the same visual style) or to vector
-  paths. The glyph codepoints will change.
-- **Window frame on Linux.** The window uses client-side decorations (`ExtendClientAreaToDecorationsHint`).
-  Check this under GNOME and KDE. If it doesn't work, hide the custom caption buttons on Linux as is done on macOS.
-- **Text.** Capture-format hints in `MainViewModel` say "Windows converts …". They need different wording once
-  capture is ported.
-
-## Building
+### Build
 
 ```
-# Linux (Debian/Ubuntu): sudo apt install cmake ninja-build g++  +  the .NET 10 SDK
-# macOS: Xcode command line tools, brew install cmake ninja  +  the .NET 10 SDK
 ./build.sh              # build/app/VidBox
-./build.sh --release    # dist/VidBox-<version>-<rid>.tar.gz or .zip
+./build.sh --release    # dist/VidBox-<version>-linux-<arch>.tar.gz, or dist/VidBox-<version>-osx-<arch>.zip
 ```
 
-Without a Linux or macOS machine, you can still build and test the `unsupported` backend on Windows:
-`cmake -B build-stub -G Ninja -DVIDBOX_ENGINE=unsupported` from a VS developer prompt.
+The first run also builds FFmpeg (`scripts/build-ffmpeg.sh`) and vcpkg's libdatachannel and OpenSSL. That takes
+about 10 minutes, and the results are reused afterwards. CI (`.github/workflows/cross-platform.yml`) builds and
+packages linux-x64, linux-arm64, osx-arm64 and osx-x64.
+
+## Status
+
+The Linux and macOS backends compile in CI. They have **not yet been run against real hardware**: no GLKVM,
+capture card or NVIDIA GPU on Linux, and no Mac run. Expect fixes once they are. Areas most likely to need them:
+
+- **Linux video window:** how Avalonia's X11 native control host and our reparented window share sizing, focus
+  and the input focus on click.
+- **macOS:** the `VTFrameProcessor` APIs (written against the SDK headers), and whether pacing with
+  `nextDrawable` is enough on ProMotion displays.
+- **Audio latency:** miniaudio's period sizes and devices vs. WASAPI's.
+
+Known gaps:
+
+- **Icon font.** The UI's icons use *Segoe Fluent Icons*, which ships only with Windows and can't be
+  redistributed. On Linux and macOS they show as empty boxes. The fix is an open icon font such as Fluent UI
+  System Icons (MIT), or vector paths. The glyph codepoints will change.
+- **Signing.** The macOS app is signed ad-hoc only. Distribution needs a Developer ID and notarization.
+- **Keychain items.** Forgetting the remembered password doesn't delete its Keychain or Secret Service item yet.

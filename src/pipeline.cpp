@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 bool Pipeline::Init(int gpuDevice, std::string* err) {
   device_ = gpuDevice;

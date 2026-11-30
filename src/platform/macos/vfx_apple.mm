@@ -126,7 +126,7 @@ OSType PickFormat(NSArray<NSNumber*>* supported) {
   OSType prefs[] = {kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
                     kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange};
   for (OSType p : prefs)
-    for (NSNumber* n : supported)
+    for (NSNumber* n in supported)
       if (OSType(n.unsignedIntValue) == p) return p;
   return 0;
 }
@@ -352,12 +352,12 @@ bool SuperRes::Init(int inW, int inH, int outW, int outH, int mode, GpuStream, s
           [VTLowLatencySuperResolutionScalerConfiguration supportedScaleFactorsForFrameWidth:inW frameHeight:inH];
       double want = double(outH) / std::max(1, inH);
       float factor = 0;
-      for (NSNumber* f : factors) {
+      for (NSNumber* f in factors) {
         float v = f.floatValue;
         if (v >= want - 0.01 && (factor == 0 || v < factor)) factor = v;
       }
       if (factor == 0)
-        for (NSNumber* f : factors) factor = std::max(factor, f.floatValue);
+        for (NSNumber* f in factors) factor = std::max(factor, f.floatValue);
       if (factor <= 1.0f) { if (err) *err = "No super resolution scale factor for this size"; return false; }
       VTLowLatencySuperResolutionScalerConfiguration* c =
           [[VTLowLatencySuperResolutionScalerConfiguration alloc] initWithFrameWidth:inW frameHeight:inH scaleFactor:factor];

@@ -3,9 +3,10 @@
 Native Windows client for the GL.iNet GLKVM and for HDMI capture cards (formerly KVMBox). It replaces the browser and renders on the NVIDIA GPU, adding
 NVIDIA Video Frame Generation (VFG) and Video Super Resolution (VSR) for console play.
 
-**Platforms.** The full app runs on Windows. The app also builds for Linux (x64, arm64) and macOS (Apple
-silicon, Intel), but those builds have no video engine yet: they open, keep settings, and say that the video engine
-is not ported. To build them, see [Linux and macOS](#linux-and-macos). The porting plan is in
+**Platforms.** Windows is the tested platform. VidBox also builds for Linux (x64, arm64; NVIDIA GPU) and macOS
+(Apple silicon, Intel), with the same engine on platform backends. Linux uses OpenGL, V4L2 and NVDEC. macOS uses
+Metal, AVFoundation and VideoToolbox, including Apple's frame interpolation and super resolution. Those builds
+compile in CI but haven't been run on real hardware yet. See [Linux and macOS](#linux-and-macos) and
 [docs/PORTING.md](docs/PORTING.md).
 
 ## Requirements
@@ -126,17 +127,17 @@ Effects runtime with your app. FFmpeg is LGPL and is shipped as unmodified share
 
 ## Linux and macOS
 
-Requirements: CMake 3.24 or later, a C++20 compiler (GCC 11+, Clang 14+ or Xcode 15+), Ninja (optional), and the
-[.NET 10 SDK](https://dotnet.microsoft.com/download). You don't need the NVIDIA SDK, FFmpeg or vcpkg for these builds.
-
 ```
 ./build.sh              # build/app/VidBox (needs .NET 10 installed to run)
 ./build.sh --release    # dist/VidBox-<version>-linux-<arch>.tar.gz, or dist/VidBox-<version>-osx-<arch>.zip (VidBox.app)
-./build.sh --release --rid osx-x64   # Intel Mac package, built on an Apple silicon Mac (the engine library is universal)
 ```
 
+The first run also builds a minimal LGPL FFmpeg (`scripts/build-ffmpeg.sh`) and, with vcpkg, libdatachannel and
+OpenSSL. That takes about 10 minutes and is reused afterwards. The packages to install first are listed in
+[docs/PORTING.md](docs/PORTING.md#requirements). Linux needs the CUDA Toolkit 12.8 or later; macOS needs the
+Xcode command line tools. `.github/workflows/cross-platform.yml` builds all four Linux and macOS packages in CI.
+
 The macOS app is signed ad-hoc only. To give it to other people, sign it with a Developer ID and notarize it.
-`.github/workflows/cross-platform.yml` builds all four Linux and macOS packages in CI.
 
 Settings and logs are in `~/.config/VidBox` (Linux) and `~/Library/Application Support/VidBox` (macOS).
 

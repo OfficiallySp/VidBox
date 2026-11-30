@@ -69,21 +69,11 @@ jobs:
         run: |
           mkdir -p .vcpkg-cache
           set -o pipefail
-          ./build.sh --release 2>&1 | tee build.log
+          bash ./build.sh --release 2>&1 | tee build.log
 
       - name: Report build errors
         if: failure()
-        shell: bash
-        run: |
-          [ -f build.log ] || exit 0
-          msg="$(grep -E -i '(error|fatal|undefined reference|undefined symbol|FAILED:)' build.log | grep -v -i 'warning' | head -80)"
-          [ -z "$msg" ] && msg="$(tail -40 build.log)"
-          msg="${msg//'%'/'%25'}"
-          msg="${msg//$'\r'/}"
-          msg="${msg//$'\n'/'%0A'}"
-          echo "::error title=Build failed on ${{ matrix.rid }}::${msg}"
-          echo "---- last lines ----"
-          tail -60 build.log
+        run: python3 .github/scripts/report_errors.py "Build failed on ${{ matrix.rid }}" || true
 
       - uses: actions/upload-artifact@v4
         if: success()
