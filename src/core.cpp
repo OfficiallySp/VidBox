@@ -7,11 +7,14 @@
 #include "input.h"
 
 #include <windowsx.h>
+#include <d3d11.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <thread>
 #include <vector>
 
 // ------------------------------------------------------------------ App actions
@@ -718,6 +721,44 @@ void App::Shutdown() {
 
 // ------------------------------------------------------------------ Self test (no KVM needed)
 
+// Runs fn while another thread uses the immediate context every few ms, as the engine's present and decode do (a clear
+// and a Flush under GpuLock). Returns the longest of the uses that overlapped fn, in ms, waiting for GpuLock included:
+// how long fn held up the video.
+template <typename F>
+static double LongestContextUse(int w, int h, F&& fn) {
+  GpuImage img;
+  if (!img.Alloc(w, h)) {
+    fn();
+    return -1;
+  }
+  std::atomic<bool> stop{false}, running{false};
+  std::atomic<int> uses{0};
+  double longest = 0;
+  std::thread user([&] {
+    const float c[4] = {};
+    while (!stop) {
+      double t = NowSec();
+      {
+        GpuLock lock;
+        GpuContext()->ClearUnorderedAccessViewFloat(img.uav, c);
+        GpuContext()->Flush();
+      }
+      if (running) longest = std::max(longest, NowSec() - t);
+      ++uses;
+      Sleep(4);
+    }
+  });
+  // The first uses aren't counted: after an FRC Shutdown, the next Flush takes 30-45 ms (Radeon 8060S), which isn't
+  // fn's doing.
+  while (uses < 2) std::this_thread::yield();
+  running = true;
+  fn();
+  stop = true;
+  user.join();
+  img.Free();
+  return longest * 1000;
+}
+
 // D3D11 backend: checks the compute shaders against known values, then AMD frame generation if AMF is present.
 // Returns 0 if everything passed, 1 on a failure, 2 if the conversions passed but there is no AMD frame generation.
 static int RunSelfTestD3D11(App& app) {
@@ -824,13 +865,24 @@ static int RunSelfTestD3D11(App& app) {
   LogF("selftest: %s", AmfStatus().c_str());
   for (int q = 0; amf && q <= 2; ++q) {
     AmdFrameGen fg;
-    double t0 = NowSec();
-    if (!fg.Init(W, H, q, &err)) {
+    double t0 = NowSec(), initMs = 0;
+    bool ok = false;
+    // The engine starts FRC on another thread while it presents: Init mustn't keep the immediate context from it (the
+    // first Init on a PC compiles FRC's shaders, which takes seconds).
+    double heldMs = LongestContextUse(W, H, [&] {
+      t0 = NowSec();
+      ok = fg.Init(W, H, q, &err);
+      initMs = (NowSec() - t0) * 1000;
+    });
+    if (!ok) {
       LogF("selftest: AMD FRC q%d init FAILED: %s", q, err.c_str());
       ++failures;
       continue;
     }
-    LogF("selftest: AMD FRC q%d init %.0f ms", q, (NowSec() - t0) * 1000);
+    const double kMaxHeldMs = 10;
+    LogF("selftest: AMD FRC q%d init %.0f ms, longest GPU context wait meanwhile %.1f ms%s", q, initMs, heldMs,
+         heldMs > kMaxHeldMs ? " FAILED" : "");
+    if (heldMs > kMaxHeldMs) ++failures;
     // Consecutive frames as the presentation loop feeds them: frame k (id k + 1) is a for even k, b for odd k, and
     // each run interpolates frame k -> k + 1. The first 5 runs are a warm-up.
     const int warmup = 5, N = 60;
