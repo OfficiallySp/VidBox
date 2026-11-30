@@ -12,12 +12,13 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>VidBox</AssemblyName>
     <RootNamespace>VidBox.UI</RootNamespace>
+    <!-- Defined before its first use: MSBuild evaluates properties in order. -->
+    <VbWindows>$(RuntimeIdentifier.StartsWith('win'))</VbWindows>
     <ApplicationManifest Condition="'$(VbWindows)' == 'true'">app.manifest</ApplicationManifest>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <!-- Where the engine library is: build/ by default; build.cmd / build.sh pass -p:NativeBuildDir for release builds. -->
     <NativeBuildDir Condition="'$(NativeBuildDir)' == ''">$(MSBuildThisFileDirectory)../../build</NativeBuildDir>
-    <VbWindows>$(RuntimeIdentifier.StartsWith('win'))</VbWindows>
   </PropertyGroup>
 
   <PropertyGroup>
