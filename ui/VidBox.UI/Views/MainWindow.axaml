@@ -97,7 +97,7 @@
         <StackPanel MaxWidth="980" Margin="56,64,56,40" HorizontalAlignment="Center">
           <TextBlock Text="VidBox" FontSize="40" FontWeight="Light" />
           <TextBlock Classes="dim" FontSize="16" Margin="0,2,0,40"
-                     Text="GL.iNet GLKVM and capture card client with NVIDIA frame generation and super resolution" />
+                     Text="GL.iNet GLKVM and capture card client with frame generation and super resolution" />
 
           <Grid ColumnDefinitions="300,48,*">
             <!-- start actions -->

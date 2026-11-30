@@ -20,3 +20,9 @@ settings.json
 
 # macOS
 .DS_Store
+
+# Linux/macOS dependencies built by build.sh
+/.vcpkg/
+/.vcpkg-cache/
+/third_party/ffmpeg-*/
+build.log

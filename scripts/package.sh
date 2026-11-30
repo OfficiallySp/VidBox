@@ -4,13 +4,13 @@
 #
 # Linux (linux-x64, linux-arm64) -> <OutDir>/VidBox-<version>-<rid>.tar.gz
 #   VidBox/VidBox                  the app (self-contained .NET)
-#   VidBox/libVidBoxCore.so        the engine library
+#   VidBox/libVidBoxCore.so        the engine library, with FFmpeg's libavcodec/libavutil next to it
 #   VidBox/*.so, *.dll             .NET runtime and UI libraries (Avalonia, SkiaSharp, ...)
 #   VidBox/vidbox.desktop          desktop entry (copy to ~/.local/share/applications and fix Exec= to install)
 #   VidBox/licenses/               third-party licenses
 #
 # macOS (osx-arm64, osx-x64) -> <OutDir>/VidBox-<version>-<rid>.zip
-#   VidBox.app/Contents/MacOS/     the app, libVidBoxCore.dylib and the .NET/UI libraries
+#   VidBox.app/Contents/MacOS/     the app, libVidBoxCore.dylib, FFmpeg's dylibs and the .NET/UI libraries
 #   VidBox.app/Contents/Info.plist
 #   VidBox.app/Contents/Resources/licenses/
 #   The bundle is ad-hoc signed only. Distributing it outside your own machines needs a Developer ID signature
@@ -35,6 +35,13 @@ collect_licenses() {
   mkdir -p "$lic"
   for f in "$ROOT"/third_party/json/LICENSE* "$ROOT"/third_party/json/COPYING*; do
     [ -f "$f" ] && cp "$f" "$lic/json-$(basename "$f")"
+  done
+  # FFmpeg (LGPL, shipped as replaceable shared libraries), miniaudio, and the static vcpkg packages
+  # (libdatachannel, OpenSSL, libsrtp, usrsctp, libjuice, plog).
+  for f in "$ROOT"/third_party/ffmpeg-*/LICENSE.txt; do [ -f "$f" ] && cp "$f" "$lic/FFmpeg-LICENSE.txt"; done
+  for f in "$BUILD_DIR"/_deps/miniaudio-src/LICENSE*; do [ -f "$f" ] && cp "$f" "$lic/miniaudio-LICENSE.txt"; done
+  for d in "$ROOT"/vcpkg_installed/*/share/*/; do
+    [ -f "$d/copyright" ] && cp "$d/copyright" "$lic/$(basename "$d")-copyright.txt"
   done
   # .NET packages in the app (Avalonia, SkiaSharp, HarfBuzzSharp, CommunityToolkit.Mvvm, the .NET runtime, ...):
   # the license files inside each restored package, found through the project's restore output.

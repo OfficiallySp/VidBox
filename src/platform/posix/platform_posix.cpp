@@ -1,4 +1,4 @@
-// macOS and Linux parts of common.h: paths and the (not yet implemented) password store.
+// macOS and Linux parts of common.h: paths. (The password store: secret_libsecret.cpp, secret_keychain.mm.)
 #include "common.h"
 
 #include <climits>
@@ -52,9 +52,3 @@ fs::path ExeDir() {
 #endif
   return exe.has_parent_path() ? exe.parent_path() : fs::path(".");
 }
-
-// TODO(port): macOS Keychain (SecItemAdd/SecItemCopyMatching) and Linux libsecret. Until then the password is never
-// written to disk: "Remember password" logs in this session only.
-bool CanProtectStrings() { return false; }
-std::string ProtectString(const std::string&) { return {}; }
-std::string UnprotectString(const std::string&) { return {}; }

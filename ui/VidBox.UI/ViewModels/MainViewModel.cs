@@ -637,9 +637,25 @@ public sealed partial class MainViewModel : ObservableObject
     public bool SrEnabled { get => B("srEnabled"); set => Set("srEnabled", value); }
     public int SrTargetIndex { get => I("srTarget") == 0 ? 0 : 1; set { if (value >= 0) Set("srTarget", value); } }
     public int SrModeIndex { get => I("srMode"); set { if (value >= 0) Set("srMode", value); } }
-    public string SrHint => IsCaptureMode
-        ? "AI upscaling for the capture card's picture (RTX Video Super Resolution)."
-        : "AI upscaling and compression clean-up for the KVM's H.264 stream (RTX Video Super Resolution).";
+    public string SrHint => IsApple
+        ? "AI upscaling of the picture (VideoToolbox super resolution, macOS 26 or later)."
+        : IsCaptureMode
+            ? "AI upscaling for the capture card's picture (RTX Video Super Resolution)."
+            : "AI upscaling and compression clean-up for the KVM's H.264 stream (RTX Video Super Resolution).";
+
+    // Frame generation and super resolution come from NVIDIA's Video Effects SDK (Windows, Linux) or VideoToolbox (macOS).
+    private bool IsApple => _st.Platform == "macos";
+    public string FgHeader => IsApple ? "FRAME GENERATION" : "NVIDIA VIDEO FRAME GENERATION";
+    public string SrHeader => IsApple ? "SUPER RESOLUTION" : "NVIDIA VIDEO SUPER RESOLUTION";
+    public string VfxMissingText => _st.Platform switch
+    {
+        "macos" => "Frame generation needs macOS 15.4 or later.",
+        "linux" => "This build has no NVIDIA Video Effects SDK for Linux, so frame generation and super resolution are off.",
+        _ => "NVIDIA Video Effects SDK not found. Frame generation needs the SDK with the nvvfxvideoframegeneration feature installed.",
+    };
+    public string FgHint => IsApple
+        ? "Generates new frames between the console's real ones (VideoToolbox). A 30 fps game is shown at your display's refresh rate."
+        : "Generates new frames between the console's real ones on your RTX GPU. A 30 fps game is shown at your monitor's refresh rate.";
     public string SrModeHint => IsCaptureMode
         ? "Uncompressed capture is clean, so the plain modes fit best; \"Streaming artifacts\" modes help with MJPEG. Upscaled frames also feed frame generation, which costs more at 4K."
         : "\"Streaming artifacts\" modes are tuned for compressed video like the KVM's. Upscaled frames also feed frame generation, which costs more at 4K.";
@@ -754,7 +770,9 @@ public sealed partial class MainViewModel : ObservableObject
     public string LogoutText => IsCaptureMode ? "Stop capture (change device or mode)" : "Log out";
     public string GpuText => $"GPU: {_st.Gpu}";
     public string DecoderText => $"Decoder: {(_st.Stats.DecoderName.Length > 0 ? _st.Stats.DecoderName : "-")}";
-    public string VfxText => $"NVIDIA VFX SDK: {(_st.VfxAvailable ? _st.VfxSdkDir : "not found")}";
+    public string VfxText => IsApple
+        ? $"Frame generation: {(_st.VfxAvailable ? _st.VfxBackend : "unavailable (needs macOS 15.4)")}"
+        : $"NVIDIA VFX SDK: {(_st.VfxAvailable ? _st.VfxSdkDir : "not found")}";
 
     [RelayCommand]
     private void ForgetPassword() => _engine.Send("forgetPassword");

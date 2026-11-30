@@ -8,6 +8,11 @@ public sealed class EngineState
 {
     public List<EngineEvent> Events { get; set; } = new();
     public string Screen { get; set; } = "login";  // login | connecting | main
+    public string Platform { get; set; } = "";     // windows | linux | macos
+    public bool EngineAvailable { get; set; } = true;
+    public bool CanRememberPassword { get; set; } = true;
+    public string VfxBackend { get; set; } = "";   // "NVIDIA Video Effects", "Apple VideoToolbox", "" (none)
+    public string GpuBackend { get; set; } = "";   // cuda | metal
     public JsonObject Settings { get; set; } = new();
     public bool PasswordSaved { get; set; }
     public bool CertPinned { get; set; }

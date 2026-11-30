@@ -74,7 +74,8 @@ endif()
 # =================================================================================================== unsupported
 if(VIDBOX_ENGINE STREQUAL "unsupported")
   # No GPU SDKs, FFmpeg or vcpkg packages needed: a fresh clone builds this with just CMake and a C++20 compiler.
-  add_library(VidBoxCore SHARED ${VIDBOX_COMMON_SOURCES} src/platform/engine_unsupported.cpp)
+  add_library(VidBoxCore SHARED ${VIDBOX_COMMON_SOURCES} src/platform/engine_unsupported.cpp
+              $<$<NOT:$<PLATFORM_ID:Windows>>:${SRC}/platform/posix/secret_none.cpp>)
   target_include_directories(VidBoxCore PRIVATE src ${TP}/json)
   if(WIN32)
     target_compile_definitions(VidBoxCore PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
@@ -226,7 +227,7 @@ else()
   else()
     include(FetchContent)
     FetchContent_Declare(miniaudio
-      URL https://github.com/mackron/miniaudio/archive/refs/tags/0.11.22.tar.gz
+      URL https://github.com/mackron/miniaudio/archive/refs/tags/0.11.21.tar.gz
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_GetProperties(miniaudio)
     if(NOT miniaudio_POPULATED)

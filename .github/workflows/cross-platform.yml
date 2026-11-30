@@ -1,11 +1,11 @@
-# Builds and packages VidBox for Linux and macOS (engine backend "unsupported": the app and settings, no video yet;
-# see docs/PORTING.md). The Windows build needs the NVIDIA Video Effects SDK and FFmpeg, which can't be in the
-# repository, so it stays a local build.cmd.
+# Builds and packages VidBox for Linux and macOS with the native engine. (The Windows build needs the NVIDIA Video
+# Effects SDK and FFmpeg binaries that can't be in the repository, so it stays a local build.cmd.)
+# Compile errors are also reported as annotations on the run.
 name: cross-platform
 
 on:
   push:
-    branches: [main]
+    branches: [main, cross-platform-port]
   pull_request:
   workflow_dispatch:
 
@@ -21,9 +21,11 @@ jobs:
             rid: linux-arm64
           - os: macos-15
             rid: osx-arm64
-          - os: macos-15
+          - os: macos-15-intel
             rid: osx-x64
     runs-on: ${{ matrix.os }}
+    env:
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
     steps:
       - uses: actions/checkout@v4
 
@@ -33,16 +35,58 @@ jobs:
 
       - name: Install build tools (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ make nasm pkg-config git curl \
+            zip unzip tar libx11-dev libxi-dev libxrandr-dev libgl-dev libglx-dev mesa-common-dev libsecret-1-dev
+          if [ "$(dpkg --print-architecture)" = amd64 ]; then repo=x86_64; else repo=sbsa; fi
+          curl -fsSLO "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/$repo/cuda-keyring_1.1-1_all.deb"
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cuda-nvcc-12-9 cuda-cudart-dev-12-9
+          echo "/usr/local/cuda-12.9/bin" >> "$GITHUB_PATH"
 
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja || true
+        run: |
+          brew install ninja nasm pkg-config || true
+          # The newest Xcode on the runner, for the newest VideoToolbox APIs.
+          latest="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
+          if [ -n "$latest" ]; then sudo xcode-select -s "$latest"; fi
+          xcodebuild -version
+          xcrun --show-sdk-version
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            .vcpkg-cache
+            third_party/ffmpeg-*
+          key: deps-${{ matrix.rid }}-${{ hashFiles('vcpkg.json', 'triplets/**', 'scripts/build-ffmpeg.sh') }}
 
       - name: Build and package
-        run: ./build.sh --release --rid ${{ matrix.rid }}
+        shell: bash
+        run: |
+          mkdir -p .vcpkg-cache
+          set -o pipefail
+          ./build.sh --release 2>&1 | tee build.log
+
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: |
+          [ -f build.log ] || exit 0
+          msg="$(grep -E -i '(error|fatal|undefined reference|undefined symbol|FAILED:)' build.log | grep -v -i 'warning' | head -80)"
+          [ -z "$msg" ] && msg="$(tail -40 build.log)"
+          msg="${msg//'%'/'%25'}"
+          msg="${msg//$'\r'/}"
+          msg="${msg//$'\n'/'%0A'}"
+          echo "::error title=Build failed on ${{ matrix.rid }}::${msg}"
+          echo "---- last lines ----"
+          tail -60 build.log
 
       - uses: actions/upload-artifact@v4
+        if: success()
         with:
           name: VidBox-${{ matrix.rid }}
           path: |

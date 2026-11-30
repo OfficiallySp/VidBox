@@ -37,9 +37,12 @@
   <ItemGroup Condition="'$(VbWindows)' == 'true'">
     <None Include="$(NativeBuildDir)/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
+  <!-- Linux / macOS: the engine library and FFmpeg's libavcodec / libavutil, which CMake copies next to it. -->
   <ItemGroup Condition="'$(VbWindows)' != 'true'">
     <None Include="$(NativeBuildDir)/$(NativeEngineFile)" Link="$(NativeEngineFile)" CopyToOutputDirectory="PreserveNewest" Visible="false"
           Condition="Exists('$(NativeBuildDir)/$(NativeEngineFile)')" />
+    <None Include="$(NativeBuildDir)/libav*.so.*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(NativeBuildDir)/libav*.dylib" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
   <Target Name="CheckNativeBuild" BeforeTargets="Build" Condition="!Exists('$(NativeBuildDir)/$(NativeEngineFile)')">

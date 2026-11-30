@@ -157,14 +157,12 @@
 
     <!-- ============================================================ FRAME GENERATION -->
     <StackPanel IsVisible="{Binding PanelFrameGen}">
-      <Expander Header="NVIDIA VIDEO FRAME GENERATION">
+      <Expander Header="{Binding FgHeader}">
         <StackPanel>
-          <TextBlock Classes="warning" Margin="0,6,0,0" IsVisible="{Binding !VfxAvailable}"
-                     Text="NVIDIA Video Effects SDK not found. Frame generation needs the SDK with the nvvfxvideoframegeneration feature installed." />
+          <TextBlock Classes="warning" Margin="0,6,0,0" IsVisible="{Binding !VfxAvailable}" Text="{Binding VfxMissingText}" />
           <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding FgEnabled}" IsEnabled="{Binding VfxAvailable}"
                         Content="Generate frames" />
-          <TextBlock Classes="hint"
-                     Text="Generates new frames between the console's real ones on your RTX GPU. A 30 fps game is shown at your monitor's refresh rate." />
+          <TextBlock Classes="hint" Text="{Binding FgHint}" />
           <TextBlock Classes="label" Text="Output frame rate" />
           <ComboBox ItemsSource="{Binding FgTargetLabels}" views:Sel.Index="{Binding FgTargetIndex}" />
           <StackPanel IsVisible="{Binding FgCustom}">
@@ -214,7 +212,7 @@
 
     <!-- ============================================================ SUPER RESOLUTION -->
     <StackPanel IsVisible="{Binding PanelSuperRes}">
-      <Expander Header="NVIDIA VIDEO SUPER RESOLUTION">
+      <Expander Header="{Binding SrHeader}">
         <StackPanel>
           <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding SrEnabled}" IsEnabled="{Binding VfxAvailable}"
                         Content="Upscale" />

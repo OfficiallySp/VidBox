@@ -38,6 +38,8 @@ class VideoHost {
   virtual void EndRelativeMouse() = 0;
   // Hides the cursor over the view (absolute mouse mode with "show cursor" off).
   virtual void SetCursorHidden(bool hidden) = 0;
+  // Refresh rate of the display the view is on, where only the host can tell (macOS); 0 = ask the renderer.
+  virtual double DisplayRefreshHz() { return 0; }
 
   // ---- any thread
   // Makes the view a child of `parent` (HWND, X11 Window, NSView*), sized to it. Returns the view's handle.
