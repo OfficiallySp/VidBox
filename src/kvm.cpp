@@ -33,7 +33,7 @@ static T JGet(const json& j, std::initializer_list<const char*> path, T def) {
 KvmClient::KvmClient() {}
 KvmClient::~KvmClient() { Stop(); }
 
-HttpResponse KvmClient::Api(const wchar_t* method, const std::string& path, const std::string& body,
+HttpResponse KvmClient::Api(const char* method, const std::string& path, const std::string& body,
                             const std::string& ct) {
   HttpResponse r = http_.Request(method, path, body, ct, token_);
   if (!r.error.empty()) LogF("API %s -> %s", path.c_str(), r.error.c_str());
@@ -48,7 +48,7 @@ bool KvmClient::Login(const std::string& host, const std::string& user, const st
   token_.clear();
   if (!http_.SetHost(host)) { if (err) *err = "Invalid host"; return false; }
   std::string body = "user=" + UrlEncode(user) + "&passwd=" + UrlEncode(pass);
-  HttpResponse r = http_.Request(L"POST", "/api/auth/login", body, "application/x-www-form-urlencoded");
+  HttpResponse r = http_.Request("POST", "/api/auth/login", body, "application/x-www-form-urlencoded");
   if (r.certMismatch) { if (certMismatch) *certMismatch = true; if (err) *err = r.error; return false; }
   if (!r.error.empty()) { if (err) *err = "Can't reach the KVM at " + host + " (" + r.error + ")"; return false; }
   json j = json::parse(r.body, nullptr, false);
@@ -80,7 +80,7 @@ bool KvmClient::ResumeSession(const std::string& host, const std::string& token)
   host_ = host;
   token_ = token;
   if (!http_.SetHost(host)) return false;
-  HttpResponse r = Api(L"GET", "/api/auth/check");
+  HttpResponse r = Api("GET", "/api/auth/check");
   return r.error.empty() && r.status == 200;
 }
 
@@ -125,12 +125,11 @@ void KvmClient::AudioThread() {
     SetAudioState("connecting", "", false);
     std::string err;
     bool mismatch = false;
-    HINTERNET h = http_.OpenWebSocket("/pion/ws?auth_token=" + UrlEncode(token_), &err, &mismatch);
-    if (!h) {
+    std::shared_ptr<WebSocket> ws = http_.OpenWebSocket("/pion/ws?auth_token=" + UrlEncode(token_), &err, &mismatch);
+    if (!ws) {
       LogF("kvm audio ws: %s", err.c_str());
       SetAudioState("waiting", "Could not reach the KVM's audio service: " + err, false);
     } else {
-      auto ws = std::make_shared<WebSocket>(h);
       { std::lock_guard<std::mutex> lk(wsMu_); audioWs_ = ws; }
       LogF("kvm audio ws connected");
       double t0 = NowSec();
@@ -154,7 +153,7 @@ void KvmClient::AudioThread() {
       SetAudioState("waiting", ok ? "Audio connection lost; reconnecting..." : err, false);
       if (ok && NowSec() - t0 > 10) backoffMs = 1000;  // it worked for a while: retry quickly
     }
-    for (int i = 0; i < backoffMs / 50 && running_ && audioWanted_; ++i) Sleep(50);
+    for (int i = 0; i < backoffMs / 50 && running_ && audioWanted_; ++i) SleepMs(50);
     backoffMs = std::min(backoffMs * 2, 10000);
   }
 }
@@ -180,7 +179,7 @@ void KvmClient::Stop() {
 void KvmClient::Logout() {
   ReleaseAllKeys();
   Stop();
-  if (!token_.empty()) http_.Request(L"POST", "/api/auth/logout", {}, {}, token_);
+  if (!token_.empty()) http_.Request("POST", "/api/auth/logout", {}, {}, token_);
   token_.clear();
 }
 
@@ -250,15 +249,14 @@ void KvmClient::EventsThread() {
   while (running_) {
     std::string err;
     bool mismatch = false;
-    HINTERNET h = http_.OpenWebSocket("/api/ws?auth_token=" + UrlEncode(token_), &err, &mismatch);
-    if (!h) {
+    std::shared_ptr<WebSocket> ws = http_.OpenWebSocket("/api/ws?auth_token=" + UrlEncode(token_), &err, &mismatch);
+    if (!ws) {
       LogF("events ws: %s", err.c_str());
-      for (int i = 0; i < backoffMs / 50 && running_; ++i) Sleep(50);
+      for (int i = 0; i < backoffMs / 50 && running_; ++i) SleepMs(50);
       backoffMs = std::min(backoffMs * 2, 5000);
       continue;
     }
     backoffMs = 500;
-    auto ws = std::make_shared<WebSocket>(h);
     { std::lock_guard<std::mutex> lk(wsMu_); eventsWs_ = ws; }
     { std::lock_guard<std::mutex> lk(stateMu_); status_.eventsConnected = true; }
     LogF("events ws connected");
@@ -266,7 +264,7 @@ void KvmClient::EventsThread() {
     std::atomic<bool> alive{true};
     std::thread pinger([&] {
       while (alive && running_) {
-        for (int i = 0; i < 40 && alive && running_; ++i) Sleep(50);
+        for (int i = 0; i < 40 && alive && running_; ++i) SleepMs(50);
         if (!alive || !running_) break;
         ws->SendText(R"({"event_type":"ping","event":{}})");
         FlushRelative();
@@ -298,23 +296,22 @@ void KvmClient::EventsThread() {
 
 void KvmClient::MediaThread() {
   // Direct H.264 requires the H.264 video format (same call the web UI makes).
-  Api(L"POST", "/api/streamer/set_params?video_format=0");
-  Api(L"POST", "/api/streamer/set_params?gl_webrtc=false");
+  Api("POST", "/api/streamer/set_params?video_format=0");
+  Api("POST", "/api/streamer/set_params?gl_webrtc=false");
 
   int backoffMs = 500;
   while (running_) {
     std::string err;
     bool mismatch = false;
-    HINTERNET h = http_.OpenWebSocket("/api/media/ws?auth_token=" + UrlEncode(token_), &err, &mismatch);
-    if (!h) {
+    std::shared_ptr<WebSocket> ws = http_.OpenWebSocket("/api/media/ws?auth_token=" + UrlEncode(token_), &err, &mismatch);
+    if (!ws) {
       { std::lock_guard<std::mutex> lk(stateMu_); status_.mediaError = err; }
       LogF("media ws: %s", err.c_str());
-      for (int i = 0; i < backoffMs / 50 && running_; ++i) Sleep(50);
+      for (int i = 0; i < backoffMs / 50 && running_; ++i) SleepMs(50);
       backoffMs = std::min(backoffMs * 2, 5000);
       continue;
     }
     backoffMs = 500;
-    auto ws = std::make_shared<WebSocket>(h);
     { std::lock_guard<std::mutex> lk(wsMu_); mediaWs_ = ws; }
     { std::lock_guard<std::mutex> lk(stateMu_); status_.mediaConnected = true; status_.mediaError.clear(); }
     LogF("media ws connected");
@@ -325,7 +322,7 @@ void KvmClient::MediaThread() {
     std::thread pinger([&] {
       const uint8_t ping = 0;
       while (alive && running_) {
-        for (int i = 0; i < 20 && alive && running_; ++i) Sleep(50);
+        for (int i = 0; i < 20 && alive && running_; ++i) SleepMs(50);
         if (!alive || !running_) break;
         if (++missed >= 6) { LogF("media ws: heartbeat lost"); ws->Close(); break; }
         ws->SendBinary(&ping, 1);
@@ -454,7 +451,7 @@ void KvmClient::SendWheel(int dx, int dy) {
 // ---------------------------------------------------------------- REST
 
 void KvmClient::SetStreamerParam(const std::string& query) {
-  Post([this, query] { Api(L"POST", "/api/streamer/set_params?" + query); });
+  Post([this, query] { Api("POST", "/api/streamer/set_params?" + query); });
 }
 
 void KvmClient::ApplyStreamQuality(int quality, bool zeroDelay, bool vencSmart) {
@@ -468,13 +465,13 @@ void KvmClient::ApplyStreamQuality(int quality, bool zeroDelay, bool vencSmart) 
 }
 
 void KvmClient::AtxClick(const std::string& button) {
-  Post([this, button] { Api(L"POST", "/api/atx/click?button=" + UrlEncode(button)); });
+  Post([this, button] { Api("POST", "/api/atx/click?button=" + UrlEncode(button)); });
 }
 
 void KvmClient::PasteText(const std::string& text) {
-  Post([this, text] { Api(L"POST", "/api/hid/print?limit=0&keymap=en-us", text, "text/plain"); });
+  Post([this, text] { Api("POST", "/api/hid/print?limit=0&keymap=en-us", text, "text/plain"); });
 }
 
 void KvmClient::SetMouseOutput(const std::string& output) {
-  Post([this, output] { Api(L"POST", "/api/hid/set_params?mouse_output=" + UrlEncode(output)); });
+  Post([this, output] { Api("POST", "/api/hid/set_params?mouse_output=" + UrlEncode(output)); });
 }

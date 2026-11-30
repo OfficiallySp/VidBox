@@ -1,21 +1,38 @@
 #pragma once
-#include <windows.h>
-#include <winhttp.h>
+// HTTPS and WebSocket client for the KVM.
+//   Windows       platform/win32/net_winhttp.cpp (WinHTTP)
+//   Linux, macOS  platform/posix/net_openssl.cpp (sockets + OpenSSL)
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
-#include <mutex>
-#include <atomic>
 
 struct HttpResponse {
   int status = 0;
   std::string body;
   std::string setCookie;  // raw Set-Cookie header(s)
-  std::string error;     // transport error (empty on success)
+  std::string error;      // transport error (empty on success)
   bool certMismatch = false;
 };
 
-// HTTPS client for a single KVM host. The KVM uses a self-signed certificate, so we
-// accept it on first use and pin its SHA-256 fingerprint afterwards (like SSH).
+class WebSocket {
+ public:
+  enum class Msg { Binary, Text, Closed, Error };
+  virtual ~WebSocket() = default;
+  // Thread-safe; may be called while another thread is blocked in Receive.
+  virtual bool SendBinary(const void* data, size_t len) = 0;
+  virtual bool SendText(const std::string& s) = 0;
+  // Blocks until a complete message is received.
+  virtual Msg Receive(std::vector<uint8_t>& out) = 0;
+  // Thread-safe; makes a blocked Receive return Closed.
+  virtual void Close() = 0;
+  virtual bool IsOpen() const = 0;
+};
+
+// The KVM uses a self-signed certificate, so it is accepted on first use and its SHA-256 fingerprint (of the DER
+// encoding) pinned afterwards, like SSH.
 class HttpClient {
  public:
   HttpClient();
@@ -24,38 +41,22 @@ class HttpClient {
   void SetPinnedCert(const std::string& sha256hex);
   std::string SeenCert();
 
-  HttpResponse Request(const wchar_t* method, const std::string& pathAndQuery,
-                       const std::string& body = {}, const std::string& contentType = {},
-                       const std::string& token = {});
+  HttpResponse Request(const char* method, const std::string& pathAndQuery, const std::string& body = {},
+                       const std::string& contentType = {}, const std::string& token = {});
+  // nullptr on failure (`err`, and `certMismatch` when the pin didn't match).
+  std::shared_ptr<WebSocket> OpenWebSocket(const std::string& pathAndQuery, std::string* err, bool* certMismatch);
 
-  // Returns a WinHTTP websocket handle (or nullptr).
-  HINTERNET OpenWebSocket(const std::string& pathAndQuery, std::string* err, bool* certMismatch);
+  // Records the server's certificate hash and checks it against the pin. Used by the backends.
+  bool CheckCert(const uint8_t sha256[32], std::string* err);
+
+  struct Impl;
 
  private:
-  HINTERNET OpenRequest(const wchar_t* method, const std::string& path);
-  bool VerifyCert(HINTERNET req, std::string* err);
-
-  HINTERNET session_ = nullptr;
-  HINTERNET connect_ = nullptr;
-  std::mutex mu_;
+  std::unique_ptr<Impl> impl_;
+  std::mutex pinMu_;
   std::string pin_;
   std::string seen_;
 };
 
-class WebSocket {
- public:
-  enum class Msg { Binary, Text, Closed, Error };
-  explicit WebSocket(HINTERNET h) : ws_(h) {}
-  ~WebSocket();
-  bool SendBinary(const void* data, size_t len);
-  bool SendText(const std::string& s);
-  // Blocks until a complete message is received.
-  Msg Receive(std::vector<uint8_t>& out);
-  void Close();
-  bool IsOpen() const { return ws_ != nullptr && !closed_; }
-
- private:
-  HINTERNET ws_ = nullptr;
-  std::mutex sendMu_;
-  std::atomic<bool> closed_{false};
-};
+// "host[:port]" from what the user typed (a URL is accepted). The port defaults to 443.
+bool ParseHostPort(const std::string& in, std::string* host, int* port);

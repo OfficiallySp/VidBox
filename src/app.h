@@ -2,6 +2,8 @@
 #include "audio.h"
 #include "capture.h"
 #include "common.h"
+#include "host.h"
+#include "input.h"
 #include "kvm.h"
 #include "pipeline.h"
 #include "renderer.h"
@@ -41,10 +43,10 @@ struct VideoMessage {
   bool retry = false;             // offer "Try again" / "Choose another device" (capture card errors)
 };
 
-// Everything except the UI, run by VidBoxCore.dll (vidbox_api.cpp) on its engine thread.
-// All members are used on one thread (the thread that owns hwnd and calls Tick).
+// Everything except the UI, run by the VidBoxCore library (vidbox_api.cpp) on its engine thread.
+// All members are used on one thread (the thread that owns the host's view and calls Tick).
 struct App {
-  HWND hwnd = nullptr;
+  VideoHost* view = nullptr;   // the engine's video view (host.h)
   Renderer renderer;
   Pipeline pipeline;
   KvmClient kvm;
@@ -61,7 +63,7 @@ struct App {
   char user[64] = {};
   char pass[128] = {};
   bool remember = false;
-  std::string pendingPassword;  // DPAPI-protected, committed on successful login
+  std::string pendingPassword;  // protected (ProtectString), committed on successful login
   std::string loginError;
   bool loginCertMismatch = false;
   std::future<LoginResult> loginTask;
@@ -81,7 +83,7 @@ struct App {
   AudioStatus astatus;
 
   // frame generation runtime
-  cudaStream_t renderStream = nullptr;
+  GpuStream renderStream = nullptr;
   std::unique_ptr<FrameGen> fg;
   std::future<std::unique_ptr<FrameGen>> fgPending;
   int fgPendingKey[3] = {};
@@ -110,7 +112,9 @@ struct App {
   double lastAbsSend = 0;
   int wheelAccum = 0;
   unsigned buttonsDown = 0;  // bitmask of mouse buttons we sent "down" for
-  bool cursorHidden = false;
+  bool cursorHidden = false;      // relative mode: the host hides it
+  int mouseX = -1, mouseY = -1;   // last position over the view
+  bool cursorHideState = false;   // what was last asked of host->SetCursorHidden
 
   std::function<void()> onToggleFullscreen;  // F11 over the video (the UI owns the window state)
 
@@ -138,9 +142,10 @@ struct App {
   // Where the video goes in an aw x ah area (client px), per the layout setting. Sets videoX0..videoY1.
   void LayoutVideo(float aw, float ah);
   VideoMessage CurrentVideoMessage() const;
-  // Window messages for the video window.
-  bool HandleCursor(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
-  bool HandleInput(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result);
+  // Input over the video (from the host). Returns true if it was used (Windows then skips default handling).
+  bool OnInput(const InputEvent& e);
+  // Hides the cursor over the video when the settings ask for it.
+  void UpdateCursor();
   void Shutdown();             // stops every source and worker (not the renderer)
 
 };

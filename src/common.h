@@ -9,6 +9,7 @@
 
 // Monotonic time in seconds.
 double NowSec();
+void SleepMs(int ms);
 
 // Log to <AppDataDir>/vidbox.log (and the debugger on Windows).
 void LogF(const char* fmt, ...);
@@ -22,6 +23,7 @@ std::filesystem::path AppDataDir();
 std::filesystem::path ExeDir();
 // A path as UTF-8 (std::filesystem's u8string is std::u8string in C++20).
 std::string PathUtf8(const std::filesystem::path& p);
+std::filesystem::path PathFromUtf8(const std::string& s);
 
 #ifdef _WIN32
 std::wstring Widen(const std::string& s);
@@ -41,6 +43,9 @@ std::string Base64Encode(const uint8_t* data, size_t len);
 std::string Base64Decode(const std::string& b64);  // "" on malformed input
 
 std::string UrlEncode(const std::string& s);
+
+// memset that the compiler can't drop (for passwords).
+void SecureZero(void* p, size_t n);
 
 // Short platform name for logs and the UI: "windows", "macos" or "linux".
 const char* PlatformName();

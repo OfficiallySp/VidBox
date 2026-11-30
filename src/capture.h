@@ -1,29 +1,29 @@
 #pragma once
+// Capture card (UVC video device) source.
+//   Windows  platform/win32/capture_mf.cpp     Media Foundation source reader (async)
+//   Linux    platform/linux/capture_v4l2.cpp   V4L2 memory-mapped streaming
+//   macOS    platform/macos/capture_avf.mm     AVFoundation capture session
+// Frames are delivered on a backend thread, one at a time, in host memory.
 #include "pipeline.h"
 
-#include <windows.h>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
-
-struct IMFSourceReader;
-struct IMFMediaSource;
-class CaptureReaderCallback;
 
 struct CaptureDevice {
   std::string name;  // friendly name (UTF-8)
-  std::string link;  // symbolic link (UTF-8), stable across launches
+  std::string link;  // stable id (Windows symbolic link, /dev/v4l/by-id path, AVCaptureDevice uniqueID)
 };
 
 struct CaptureFormat {
-  std::string subtype;      // FourCC ("NV12", "YUY2", "MJPG", ...)
+  std::string subtype;      // FourCC-style name ("NV12", "YUY2", "MJPG", ...)
   int width = 0, height = 0;
   unsigned fpsNum = 0, fpsDen = 1;
   double Fps() const { return fpsDen ? double(fpsNum) / fpsDen : 0.0; }
-  bool Native() const;      // converted on the GPU / decoded by us, vs. converted by Windows
+  bool Native() const;      // converted on the GPU / decoded by us, vs. converted by the OS
   std::string Label() const;
   bool Same(const CaptureFormat& o) const {
     return subtype == o.subtype && width == o.width && height == o.height && fpsNum == o.fpsNum && fpsDen == o.fpsDen;
@@ -37,18 +37,17 @@ struct CaptureStatus {
   std::string error;
   std::string deviceName;
   CaptureFormat format;     // what the device is delivering
-  std::string outputSubtype;// what we receive (differs when Windows converts)
+  std::string outputSubtype;// what we receive (differs when the OS converts)
   double fps = 0;           // measured
   std::vector<CaptureFormat> formats;
 };
 
-// Capture card (UVC / DirectShow-class video device) source using the Media Foundation source reader in
-// asynchronous mode. Frames are delivered on a Media Foundation worker thread, one at a time.
 class CaptureClient {
  public:
   using FrameCallback = std::function<void(const RawFrame& f, double arrival)>;
   using ResetCallback = std::function<void()>;
 
+  CaptureClient();
   ~CaptureClient();
 
   static std::vector<CaptureDevice> ListDevices();
@@ -61,43 +60,43 @@ class CaptureClient {
   void Start(const CaptureDevice& dev, const CaptureFormat& want, FrameCallback onFrame, ResetCallback onReset);
   void Stop();
   CaptureStatus Status();
-  bool Running() const { return running_; }
+  bool Running() const;
 
-  // Called by the reader callback.
-  void OnSample(long hr, unsigned long flags, long long timestamp, struct IMFSample* sample);
-  void OnFlushed();
+  struct Impl;
 
  private:
-  void OpenThread(CaptureDevice dev, CaptureFormat want);
-  bool ReadCurrentType();
-  void RequestNext();
+  std::unique_ptr<Impl> impl_;
+};
+
+// Shared by the backends (capture_common.cpp).
+namespace capture_util {
+// The whole frame rate a format's rate stands for (59.94 -> 60), or 0 for odd rates (7.5, 13.3, ...).
+int StandardRate(double fps);
+// Keeps one format per subtype / size / standard rate. `tags` (optional) are kept parallel to `fmts`.
+void FilterRates(std::vector<CaptureFormat>& fmts, std::vector<unsigned>* tags);
+// Device timestamp (seconds, any epoch) -> NowSec clock, following the fastest delivery and slow drift.
+class ClockMapper {
+ public:
+  double Map(double deviceTime, double now);
+  void Reset() { init_ = false; last_ = -1; }
+ private:
+  double offset_ = 0, last_ = -1;
+  bool init_ = false;
+};
+// Running status (frame rate, signal) kept by every backend.
+class StatusTracker {
+ public:
+  void Begin(const std::string& deviceName);
   void Fail(const std::string& msg);
-
-  std::atomic<bool> running_{false};
-  std::thread openThread_;
-  FrameCallback onFrame_;
-  ResetCallback onReset_;
-
-  std::mutex mu_;              // guards reader_/source_/callback_ and the delivery path
-  IMFSourceReader* reader_ = nullptr;
-  IMFMediaSource* source_ = nullptr;
-  CaptureReaderCallback* callback_ = nullptr;
-  bool stopping_ = false;
-  HANDLE flushEvent_ = nullptr;
-
-  // current output type
-  RawFormat rawFormat_ = RawFormat::NV12;
-  int width_ = 0, height_ = 0;
-  int stride_ = 0;
-  int fullRange_ = -1, bt709_ = -1;
-
-  // timestamp mapping (device clock -> NowSec)
-  double tsOffset_ = 0;
-  bool tsInit_ = false;
-  long long lastTs_ = -1;
-
-  std::mutex statMu_;
+  void Opened(const std::vector<CaptureFormat>& formats, const CaptureFormat& format);
+  void SetOutputSubtype(const std::string& s);
+  void Frame(double now);
+  void Stopped();
+  CaptureStatus Get();
+ private:
+  std::mutex mu_;
   CaptureStatus status_;
   RateCounter rate_;
-  double lastFrameTime_ = 0;
+  double lastFrame_ = 0;
 };
+}  // namespace capture_util

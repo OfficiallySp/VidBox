@@ -1,18 +1,19 @@
-// VidBoxCore.dll (Windows engine): runs App (core.cpp) on an engine thread and exposes it through the C API in
-// vidbox_api.h. Other platforms build src/platform/engine_unsupported.cpp instead (see docs/PORTING.md).
+// The VidBoxCore library: runs App (core.cpp) on an engine thread, in the platform's video view (host.h), and exposes
+// it through the C API in vidbox_api.h.
 #define VIDBOX_CORE_EXPORTS
 #include "vidbox_api.h"
-
-#include <windows.h>
 
 #include "app.h"
 #include "common.h"
 
-#include <objbase.h>
+#ifdef _WIN32
+#include <windows.h>
 #include <timeapi.h>
-#include <cuda_runtime.h>
+#endif
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -27,9 +28,8 @@ namespace {
 
 struct Engine {
   std::thread thread;
-  DWORD threadId = 0;
   std::atomic<bool> stop{false};
-  std::atomic<HWND> hwnd{nullptr};
+  std::atomic<VideoHost*> host{nullptr};  // set while the engine runs
 
   std::mutex startMu;
   std::condition_variable startCv;
@@ -89,7 +89,7 @@ json BuildState(App& app) {
   j["canRememberPassword"] = CanProtectStrings();
   j["screen"] = app.screen == Screen::Main ? "main" : app.screen == Screen::Connecting ? "connecting" : "login";
   json st = s.ToJson();
-  st.erase("password");  // DPAPI blob: never leaves the engine
+  st.erase("password");  // protected blob: never leaves the engine
   j["settings"] = st;
   j["passwordSaved"] = s.rememberPassword && !s.passwordProtected.empty();
   j["certPinned"] = !s.certPin.empty();
@@ -99,11 +99,13 @@ json BuildState(App& app) {
   j["fatalError"] = app.fatalError;
   j["toast"] = app.toast;
 
-  j["gpu"] = Narrow(app.renderer.AdapterName());
+  j["gpu"] = app.renderer.AdapterName();
   j["tearingSupported"] = app.renderer.TearingSupported();
   bool vfx = VfxInitLibrary(nullptr);
   j["vfxAvailable"] = vfx;
   j["vfxSdkDir"] = vfx ? VfxSdkDir() : std::string();
+  j["vfxBackend"] = vfx ? VfxBackendName() : "";
+  j["gpuBackend"] = gpu::BackendName();
   json modes = json::array();
   for (int i = 0; i < kVsrModeCount; ++i) modes.push_back(kVsrModes[i].name);
   j["vsrModes"] = modes;
@@ -307,7 +309,7 @@ void RunCommand(Engine* e, App& app, const json& c) {
   } else if (cmd == "keys") {  // {keys:["ControlLeft","AltLeft","Delete"]}: pressed in order, released in reverse
     std::vector<std::string> keys = c.value("keys", std::vector<std::string>());
     for (const auto& k : keys) app.kvm.SendKey(k.c_str(), true);
-    Sleep(30);
+    SleepMs(30);
     for (auto it = keys.rbegin(); it != keys.rend(); ++it) app.kvm.SendKey(it->c_str(), false);
   } else if (cmd == "paste") {  // {text}
     std::string text = c.value("text", "");
@@ -341,54 +343,6 @@ void RunCommand(Engine* e, App& app, const json& c) {
 
 // ------------------------------------------------------------------ engine thread
 
-LRESULT CALLBACK VideoWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  App* a = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-  if (a) {
-    if (a->HandleCursor(hwnd, msg, wp, lp)) return TRUE;
-    // A child window doesn't take the keyboard focus on its own; the keyboard should follow the mouse into the video.
-    if ((msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN) &&
-        GetFocus() != hwnd)
-      SetFocus(hwnd);
-    LRESULT r = 0;
-    if (a->HandleInput(hwnd, msg, wp, lp, &r)) return r;
-  }
-  switch (msg) {
-    case WM_SIZE:
-      if (a && a->renderer.Device() && wp != SIZE_MINIMIZED) a->renderer.Resize(LOWORD(lp), HIWORD(lp));
-      return 0;
-    case WM_ERASEBKGND:
-      return 1;
-    case WM_GETDLGCODE:
-      return DLGC_WANTALLKEYS;
-    case WM_KILLFOCUS:
-      if (a) a->ReleaseAllInput();
-      break;
-  }
-  return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-void Pump() {
-  MSG msg;
-  while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-    TranslateMessage(&msg);
-    DispatchMessageW(&msg);
-  }
-}
-
-// Waits for `h` (or `ms`), handling window messages meanwhile so input and cross-thread calls from the UI
-// (SetParent, SetWindowPos) are never held up by the frame wait.
-void WaitPumping(Engine* e, HANDLE h, DWORD ms) {
-  double until = NowSec() + ms / 1000.0;
-  for (;;) {
-    double left = (until - NowSec()) * 1000.0;
-    if (left <= 0 || e->stop) return;
-    DWORD r = MsgWaitForMultipleObjectsEx(h ? 1 : 0, h ? &h : nullptr, DWORD(left), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-    DWORD msgIndex = h ? WAIT_OBJECT_0 + 1 : WAIT_OBJECT_0;
-    if (r != msgIndex) return;  // handle signalled, timeout, or failure
-    Pump();
-  }
-}
-
 void FinishStart(Engine* e, int result) {
   std::lock_guard<std::mutex> l(e->startMu);
   e->started = true;
@@ -396,43 +350,44 @@ void FinishStart(Engine* e, int result) {
   e->startCv.notify_all();
 }
 
+// Opens the GPU in the host's view: renderer, render stream, pipeline, frame generation runtime.
+bool OpenGpu(App& app, std::string* err) {
+  if (!app.renderer.Init(app.view, err)) return false;
+  gpu::SetDevice(app.renderer.GpuDevice());
+  app.renderStream = gpu::CreateStream();
+  std::string perr;
+  if (app.pipeline.Init(app.renderer.GpuDevice(), &perr)) app.pipelineReady = true;
+  else app.fatalError = "Video decoder failed to start: " + perr;
+  if (!VfxInitLibrary(nullptr)) LogF("frame generation / super resolution unavailable on this system");
+  return true;
+}
+
+void CloseGpu(App& app) {
+  app.Shutdown();
+  if (app.renderStream) gpu::DestroyStream(app.renderStream);
+  app.renderStream = nullptr;
+  app.renderer.Shutdown();
+}
+
 void EngineThread(Engine* e) {
-  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  e->threadId = GetCurrentThreadId();
   Settings& s = GetSettings();
-
-  HINSTANCE inst = GetModuleHandleW(nullptr);
-  WNDCLASSEXW wc = {sizeof(wc)};
-  wc.style = CS_DBLCLKS;
-  wc.lpfnWndProc = VideoWndProc;
-  wc.hInstance = inst;
-  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  wc.lpszClassName = L"VidBoxVideo";
-  RegisterClassExW(&wc);  // fails harmlessly if already registered by an earlier vb_start
-  // Hidden until vb_attach makes it a child of the UI's video area.
-  HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"VidBox video", WS_POPUP | WS_CLIPSIBLINGS, 0, 0, 1280, 720,
-                              nullptr, nullptr, inst, nullptr);
-
+  auto host = CreateVideoHost();
   auto app = std::make_unique<App>();
-  app->hwnd = hwnd;
+  app->view = host.get();
   app->onToggleFullscreen = [e]() { PushEvent(e, {{"type", "toggleFullscreen"}}); };
   std::string err;
-  if (!hwnd || !app->renderer.Init(hwnd, &err)) {
-    app->fatalError = hwnd ? err : "Could not create the video window";
+  bool hostOk = host->Create(&err);
+  if (!hostOk || !OpenGpu(*app, &err)) {
+    app->fatalError = hostOk ? err : "Could not create the video view: " + err;
     LogF("api: start failed: %s", app->fatalError.c_str());
     PublishState(e, *app);
     FinishStart(e, 1);
-    if (hwnd) DestroyWindow(hwnd);
-    CoUninitialize();
+    app->renderer.Shutdown();
+    host->Destroy();
     return;
   }
-  SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app.get()));
-  e->hwnd = hwnd;
-  cudaSetDevice(app->renderer.CudaDevice());
-  cudaStreamCreate(&app->renderStream);
-  if (app->pipeline.Init(app->renderer.CudaDevice(), &err)) app->pipelineReady = true;
-  else app->fatalError = "Video decoder failed to start: " + err;
-  if (!VfxInitLibrary(nullptr)) LogF("NVIDIA VFX SDK unavailable: frame generation and super resolution disabled");
+  host->SetInputHandler([a = app.get()](const InputEvent& ev) { return a->OnInput(ev); });
+  e->host = host.get();
 
   CopyField(app->host, sizeof(app->host), s.host);
   CopyField(app->user, sizeof(app->user), s.user);
@@ -444,11 +399,12 @@ void EngineThread(Engine* e) {
   }
   PublishState(e, *app);
   FinishStart(e, 0);
-  LogF("api: engine started");
+  LogF("api: engine started on %s (%s)", PlatformName(), gpu::BackendName());
 
   double lastState = 0;
+  int lastW = -1, lastH = -1;
   while (!e->stop) {
-    Pump();
+    host->Pump();
 
     std::deque<json> cmds;
     {
@@ -466,32 +422,29 @@ void EngineThread(Engine* e) {
       if (!loaded && !app->formatTask.valid()) app->LoadCaptureFormats();
     }
 
-    // Fill the UI's video area (it may resize its host window without telling us).
-    HWND parent = GetAncestor(hwnd, GA_PARENT);
-    if (parent && parent != GetDesktopWindow()) {
-      RECT pr, cr;
-      GetClientRect(parent, &pr);
-      GetClientRect(hwnd, &cr);
-      if (pr.right != cr.right || pr.bottom != cr.bottom)
-        SetWindowPos(hwnd, nullptr, 0, 0, pr.right, pr.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+    int w = 0, h = 0;
+    bool visible = host->ClientSize(&w, &h) && w > 0 && h > 0;
+    if (visible && (w != lastW || h != lastH)) {
+      app->renderer.Resize(w, h);
+      lastW = w;
+      lastH = h;
     }
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    bool visible = IsWindowVisible(hwnd) && rc.right > 0 && rc.bottom > 0;
 
-    if (visible) WaitPumping(e, app->renderer.FrameWaitHandle(), 100);
-    else WaitPumping(e, nullptr, 10);
+    // Windows waits for the swap chain here; elsewhere Present blocks for vsync, so only input is handled.
+    void* frameWait = app->renderer.FrameWaitHandle();
+    if (visible) host->Wait(frameWait, frameWait ? 100 : 0);
+    else host->Wait(nullptr, 10);
     if (e->stop) break;
 
     app->Tick();
 
     if (visible) {
-      app->LayoutVideo(float(rc.right), float(rc.bottom));
+      app->LayoutVideo(float(w), float(h));
       app->renderer.BeginFrame(0.0f, 0.0f, 0.0f);
       if (app->screen == Screen::Main)
         app->renderer.DrawVideo(app->videoX0, app->videoY0, app->videoX1, app->videoY1);
-      HRESULT hr = app->renderer.Present(s.fgEnabled || s.vsync);
-      if (hr == DXGI_STATUS_OCCLUDED) WaitPumping(e, nullptr, 10);  // minimized or covered: don't spin
+      if (app->renderer.Present(s.fgEnabled || s.vsync) != Renderer::PresentResult::Ok)
+        host->Wait(nullptr, 10);  // minimized or covered: don't spin
     }
 
     double now = NowSec();
@@ -502,14 +455,12 @@ void EngineThread(Engine* e) {
   }
 
   LogF("api: engine stopping");
-  e->hwnd = nullptr;
-  app->Shutdown();
+  e->host = nullptr;
+  CloseGpu(*app);
   s.Save();
-  SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-  app->renderer.Shutdown();
-  DestroyWindow(hwnd);
+  host->SetInputHandler(nullptr);
+  host->Destroy();
   app.reset();
-  CoUninitialize();
 }
 
 }  // namespace
@@ -521,7 +472,9 @@ VB_API int vb_api_version(void) { return VB_API_VERSION; }
 VB_API int vb_start(void) {
   std::unique_lock<std::mutex> life(g_lifeMu);
   if (g_engine) return g_engine->startResult;
+#ifdef _WIN32
   timeBeginPeriod(1);
+#endif
   GetSettings().Load();
   Engine* e = new Engine();
   g_engine = e;
@@ -537,35 +490,26 @@ VB_API void vb_stop(void) {
   if (!e) return;
   vb_detach();
   e->stop = true;
-  if (e->threadId) PostThreadMessageW(e->threadId, WM_NULL, 0, 0);
+  if (VideoHost* h = e->host.load()) h->Wake();
   if (e->thread.joinable()) e->thread.join();
   g_engine = nullptr;
   delete e;
+#ifdef _WIN32
   timeEndPeriod(1);
+#endif
 }
 
-VB_API vb_native_handle vb_attach(vb_native_handle parentHandle) {
-  HWND parent = static_cast<HWND>(parentHandle);
+VB_API vb_native_handle vb_attach(vb_native_handle parent) {
   Engine* e = g_engine;
-  HWND v = e ? e->hwnd.load() : nullptr;
-  if (!v || !parent) return nullptr;
-  LONG_PTR style = GetWindowLongPtrW(v, GWL_STYLE);
-  SetWindowLongPtrW(v, GWL_STYLE, (style & ~WS_POPUP) | WS_CHILD | WS_CLIPSIBLINGS);
-  SetParent(v, parent);
-  RECT rc;
-  GetClientRect(parent, &rc);
-  SetWindowPos(v, HWND_TOP, 0, 0, rc.right, rc.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-  return v;
+  VideoHost* h = e ? e->host.load() : nullptr;
+  if (!h || !parent) return nullptr;
+  return h->Attach(parent);
 }
 
 VB_API void vb_detach(void) {
   Engine* e = g_engine;
-  HWND v = e ? e->hwnd.load() : nullptr;
-  if (!v || !(GetWindowLongPtrW(v, GWL_STYLE) & WS_CHILD)) return;
-  ShowWindow(v, SW_HIDE);
-  SetParent(v, nullptr);
-  LONG_PTR style = GetWindowLongPtrW(v, GWL_STYLE);
-  SetWindowLongPtrW(v, GWL_STYLE, (style & ~WS_CHILD) | WS_POPUP);
+  VideoHost* h = e ? e->host.load() : nullptr;
+  if (h) h->Detach();
 }
 
 VB_API void vb_command(const char* text) {
@@ -580,7 +524,7 @@ VB_API void vb_command(const char* text) {
     std::lock_guard<std::mutex> l(e->cmdMu);
     e->cmds.push_back(std::move(c));
   }
-  if (e->threadId) PostThreadMessageW(e->threadId, WM_NULL, 0, 0);  // wake the engine if it's idle
+  if (VideoHost* h = e->host.load()) h->Wake();  // wake the engine if it's idle
 }
 
 VB_API char* vb_get_state(void) {
@@ -598,12 +542,12 @@ VB_API char* vb_get_state(void) {
   } else {
     out = "{\"events\":[]}";
   }
-  char* p = static_cast<char*>(CoTaskMemAlloc(out.size() + 1));
+  char* p = static_cast<char*>(malloc(out.size() + 1));
   if (p) memcpy(p, out.c_str(), out.size() + 1);
   return p;
 }
 
-VB_API void vb_free(char* p) { CoTaskMemFree(p); }
+VB_API void vb_free(char* p) { free(p); }
 
 // Runs a test mode on the calling thread (no UI); results go to the log. See vb_run_test.
 VB_API int vb_run_test(const char* name) {
@@ -611,37 +555,30 @@ VB_API int vb_run_test(const char* name) {
   if (test != "selftest" && test != "capture-test" && test != "kvm-audio-test") return 64;
   std::lock_guard<std::mutex> life(g_lifeMu);
   if (g_engine) return 65;  // not while the engine runs (same GPU and devices)
+#ifdef _WIN32
   timeBeginPeriod(1);
-  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+#endif
   GetSettings().Load();
-  HINSTANCE inst = GetModuleHandleW(nullptr);
-  WNDCLASSEXW wc = {sizeof(wc)};
-  wc.lpfnWndProc = DefWindowProcW;
-  wc.hInstance = inst;
-  wc.lpszClassName = L"VidBoxTest";
-  RegisterClassExW(&wc);
-  HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"VidBox test", WS_POPUP, 0, 0, 640, 360, nullptr, nullptr, inst,
-                              nullptr);
   int rc = 3;
   {
+    auto host = CreateVideoHost();
     auto app = std::make_unique<App>();
-    app->hwnd = hwnd;
+    app->view = host.get();
     std::string err;
-    if (!hwnd || !app->renderer.Init(hwnd, &err)) {
+    if (!host->Create(&err)) {
+      LogF("%s: could not create the video view: %s", test.c_str(), err.c_str());
+    } else if (!OpenGpu(*app, &err)) {
       LogF("%s: renderer failed: %s", test.c_str(), err.c_str());
+      host->Destroy();
     } else {
-      cudaSetDevice(app->renderer.CudaDevice());
-      cudaStreamCreate(&app->renderStream);
-      if (app->pipeline.Init(app->renderer.CudaDevice(), &err)) app->pipelineReady = true;
-      else LogF("%s: video decoder failed to start: %s", test.c_str(), err.c_str());
-      if (!VfxInitLibrary(nullptr)) LogF("NVIDIA VFX SDK unavailable: frame generation and super resolution disabled");
+      if (!app->pipelineReady) LogF("%s: %s", test.c_str(), app->fatalError.c_str());
       rc = test == "selftest" ? RunSelfTest(*app) : test == "capture-test" ? RunCaptureTest(*app) : RunKvmAudioTest(*app);
-      app->Shutdown();
-      app->renderer.Shutdown();
+      CloseGpu(*app);
+      host->Destroy();
     }
   }
-  if (hwnd) DestroyWindow(hwnd);
-  CoUninitialize();
+#ifdef _WIN32
   timeEndPeriod(1);
+#endif
   return rc;
 }

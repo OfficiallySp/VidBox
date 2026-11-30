@@ -1,14 +1,11 @@
-// Host-independent VidBox logic: source control, frame generation pacing, input forwarding and the test modes.
-// Run by VidBoxCore.dll (vidbox_api.cpp).
+// Platform-independent VidBox logic: source control, frame generation pacing, input forwarding and the test modes.
+// Run by the VidBoxCore library (vidbox_api.cpp).
 #include "app.h"
 #include "common.h"
-#include "input.h"
-
-#include <windowsx.h>
-#include <cuda_runtime.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 // ------------------------------------------------------------------ App actions
 
@@ -35,7 +32,7 @@ void App::StartLogin(bool useSavedPassword) {
   pendingPassword = useSavedPassword ? s.passwordProtected : (remember ? ProtectString(p) : std::string());
   s.host = h;
   s.user = u;
-  SecureZeroMemory(pass, sizeof(pass));
+  SecureZero(pass, sizeof(pass));
 }
 
 void App::OnLoggedIn() {
@@ -175,29 +172,21 @@ static void ReleaseButtons(App* app) {
   for (int i = 0; i < 5; ++i)
     if (app->buttonsDown & (1u << i)) app->kvm.SendMouseButton(names[i], false);
   app->buttonsDown = 0;
-  ReleaseCapture();
+  if (app->view) app->view->SetButtonCapture(false);
 }
 
 void App::ReleaseMouseCapture() {
   if (!relativeCaptured) return;
-  RAWINPUTDEVICE rid = {0x01, 0x02, RIDEV_REMOVE, nullptr};
-  RegisterRawInputDevices(&rid, 1, sizeof(rid));
-  ClipCursor(nullptr);
+  if (view) view->EndRelativeMouse();
   relativeCaptured = false;
   cursorHidden = false;
   ReleaseButtons(this);
 }
 
 static void CaptureRelativeMouse(App* app) {
-  RAWINPUTDEVICE rid = {0x01, 0x02, 0, app->hwnd};
-  if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) return;
-  RECT rc;
-  GetClientRect(app->hwnd, &rc);
-  MapWindowPoints(app->hwnd, nullptr, reinterpret_cast<POINT*>(&rc), 2);
-  ClipCursor(&rc);
+  if (!app->view || !app->view->BeginRelativeMouse()) return;
   app->relativeCaptured = true;
   app->cursorHidden = true;
-  SetCursor(nullptr);
   app->Toast("Mouse captured. Press Ctrl+Alt to release.", 4.0);
 }
 
@@ -209,7 +198,7 @@ void App::ReleaseAllInput() {
 
 void App::SendKeyCombo(std::initializer_list<const char*> keys) {
   for (const char* k : keys) kvm.SendKey(k, true);
-  Sleep(30);
+  SleepMs(30);
   std::vector<const char*> rev(keys);
   std::reverse(rev.begin(), rev.end());
   for (const char* k : rev) kvm.SendKey(k, false);
@@ -226,7 +215,7 @@ static void EnsureFrameGen(App& app, int w, int h) {
       app.pstats.fgState = "Active";
     } else {
       memcpy(app.fgFailKey, app.fgPendingKey, sizeof(app.fgFailKey));
-      app.pstats.fgState = "Could not start NVIDIA frame generation (see %APPDATA%\\VidBox\\vidbox.log)";
+      app.pstats.fgState = "Could not start frame generation (see vidbox.log)";
     }
   }
   int q = std::clamp(s.fgQuality, 0, 2);
@@ -240,10 +229,10 @@ static void EnsureFrameGen(App& app, int w, int h) {
   app.fg.reset();
   memcpy(app.fgPendingKey, key, sizeof(key));
   app.pstats.fgState = "Preparing frame generation (the first run can take a minute)...";
-  int dev = app.renderer.CudaDevice();
-  cudaStream_t stream = app.renderStream;
+  int dev = app.renderer.GpuDevice();
+  GpuStream stream = app.renderStream;
   app.fgPending = std::async(std::launch::async, [=]() {
-    cudaSetDevice(dev);
+    gpu::SetDevice(dev);
     auto fg = std::make_unique<FrameGen>();
     std::string err;
     if (!fg->Init(w, h, q, stream, &err)) {
@@ -272,7 +261,7 @@ static void UpdateVideo(App& app) {
     if (app.pipeline.PickLatest(&f)) {
       if (f.id != app.shownA || app.shownStep != -1) {
         if (app.renderer.UploadVideo(app.pipeline.SlotImage(f.slot), app.renderStream)) {
-          cudaStreamSynchronize(app.renderStream);
+          gpu::Sync(app.renderStream);
           app.shownA = f.id;
           app.shownB = 0;
           app.shownStep = -1;
@@ -364,7 +353,7 @@ static void UpdateVideo(App& app) {
     const GpuImage* out = app.fg->Run(app.pipeline.SlotImage(p.a.slot), app.pipeline.SlotImage(p.b.slot), tq, false);
     if (out) {
       ok = app.renderer.UploadVideo(*out, app.renderStream);
-      cudaStreamSynchronize(app.renderStream);
+      gpu::Sync(app.renderStream);
       app.fgMs.Add((NowSec() - g0) * 1000, 0.05);
     }
     if (!ok) {  // fall back to the nearest real frame
@@ -375,7 +364,7 @@ static void UpdateVideo(App& app) {
   }
   if (!ok && real) {
     ok = app.renderer.UploadVideo(*real, app.renderStream);
-    cudaStreamSynchronize(app.renderStream);
+    gpu::Sync(app.renderStream);
   }
   if (ok) {
     app.shownA = keyA;
@@ -418,6 +407,8 @@ static void SendPendingMouse(App& app) {
 
 // ------------------------------------------------------------------ Input
 
+static constexpr int kWheelNotch = 120;
+
 static bool InVideo(App* a, int x, int y) {
   return a->renderer.HasVideo() && x >= a->videoX0 && x < a->videoX1 && y >= a->videoY0 && y < a->videoY1;
 }
@@ -435,11 +426,10 @@ static bool MouseActive(App* a) {
   return a->screen == Screen::Main && !a->CaptureMode() && GetSettings().mouseEnabled;
 }
 
-static void OnMouseButton(App* a, int index, bool down, LPARAM lp) {
+static void OnMouseButton(App* a, int index, bool down, int x, int y) {
   static const char* names[] = {"left", "right", "middle", "up", "down"};
-  if (!MouseActive(a)) return;
+  if (!MouseActive(a) || index < 0 || index > 4) return;
   unsigned bit = 1u << index;
-  int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
   if (down) {
     if (!a->relativeCaptured && !InVideo(a, x, y)) return;
     if (!a->status.mouseAbsolute && !a->relativeCaptured) {
@@ -453,118 +443,88 @@ static void OnMouseButton(App* a, int index, bool down, LPARAM lp) {
     }
     a->kvm.SendMouseButton(names[index], true);
     a->buttonsDown |= bit;
-    SetCapture(a->hwnd);
+    if (a->view) a->view->SetButtonCapture(true);
   } else if (a->buttonsDown & bit) {
     a->kvm.SendMouseButton(names[index], false);
     a->buttonsDown &= ~bit;
-    if (!a->buttonsDown && !a->relativeCaptured) ReleaseCapture();
+    if (!a->buttonsDown && !a->relativeCaptured && a->view) a->view->SetButtonCapture(false);
   }
 }
 
-static bool OnKey(App* a, UINT msg, WPARAM wp, LPARAM lp) {
+static bool OnKey(App* a, const InputEvent& e) {
   if (a->screen != Screen::Main) return false;
-  bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-  if (wp == VK_F11) {
-    if (down && !(lp & (1 << 30)) && a->onToggleFullscreen) a->onToggleFullscreen();
+  bool down = e.type == InputEvent::Type::KeyDown;
+  if (e.code && strcmp(e.code, "F11") == 0) {
+    if (down && !e.repeat && a->onToggleFullscreen) a->onToggleFullscreen();
     return true;
   }
-  if (a->relativeCaptured && down && (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000)) {
+  if (a->relativeCaptured && down && e.ctrl && e.alt) {
     a->kvm.ReleaseAllKeys();
     a->ReleaseMouseCapture();
     a->Toast("Mouse released");
     return true;
   }
   if (a->CaptureMode() || !GetSettings().keyboardEnabled) return false;
-  const char* code = KeyCodeFromMessage(wp, lp);
-  if (!code) return false;
-  a->kvm.SendKey(code, down);
+  if (!e.code) return false;
+  a->kvm.SendKey(e.code, down);
   return true;
 }
 
-static void OnWheel(App* a, int delta, bool horizontal, int sx, int sy) {
+static void OnWheel(App* a, int delta, bool horizontal, int x, int y) {
   if (!MouseActive(a)) return;
-  POINT pt = {sx, sy};
-  ScreenToClient(a->hwnd, &pt);
-  if (!a->relativeCaptured && !InVideo(a, pt.x, pt.y)) return;
+  if (!a->relativeCaptured && !InVideo(a, x, y)) return;
   const Settings& s = GetSettings();
   a->wheelAccum += delta;
-  while (std::abs(a->wheelAccum) >= WHEEL_DELTA) {
+  while (std::abs(a->wheelAccum) >= kWheelNotch) {
     int sign = a->wheelAccum > 0 ? 1 : -1;
     int v = sign * s.scrollRate * (s.reverseScroll ? -1 : 1);
     if (horizontal) a->kvm.SendWheel(-v, 0);
     else a->kvm.SendWheel(0, v);
-    a->wheelAccum -= sign * WHEEL_DELTA;
+    a->wheelAccum -= sign * kWheelNotch;
   }
 }
 
-// ------------------------------------------------------------------ Window messages
-
-bool App::HandleCursor(HWND hwnd, UINT msg, WPARAM, LPARAM lp) {
-  if (msg != WM_SETCURSOR || LOWORD(lp) != HTCLIENT) return false;
-  POINT pt;
-  GetCursorPos(&pt);
-  ScreenToClient(hwnd, &pt);
-  bool hide = cursorHidden || (screen == Screen::Main && !CaptureMode() && !GetSettings().showCursor &&
-                               status.mouseAbsolute && InVideo(this, pt.x, pt.y));
-  if (!hide) return false;
-  SetCursor(nullptr);
-  return true;
-}
-
-bool App::HandleInput(HWND, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result) {
-  App* a = this;
-  *result = 0;
-  switch (msg) {
-    case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP:
-      return OnKey(a, msg, wp, lp);
-    case WM_SYSCOMMAND:
-      return (wp & 0xFFF0) == SC_KEYMENU;  // Alt is forwarded to the console, don't open the menu
-    case WM_MOUSEMOVE:
-      if (MouseActive(a) && a->status.mouseAbsolute && !a->relativeCaptured) {
-        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        if (a->buttonsDown || InVideo(a, x, y)) MapAbsolute(a, x, y);
+bool App::OnInput(const InputEvent& e) {
+  using T = InputEvent::Type;
+  switch (e.type) {
+    case T::KeyDown:
+    case T::KeyUp:
+      return OnKey(this, e);
+    case T::MouseMove:
+      mouseX = e.x;
+      mouseY = e.y;
+      if (MouseActive(this) && status.mouseAbsolute && !relativeCaptured && (buttonsDown || InVideo(this, e.x, e.y)))
+        MapAbsolute(this, e.x, e.y);
+      UpdateCursor();
+      return false;
+    case T::ButtonDown:
+    case T::ButtonUp:
+      OnMouseButton(this, e.button, e.type == T::ButtonDown, e.x, e.y);
+      return false;
+    case T::Wheel:
+      if (e.wheelY) OnWheel(this, e.wheelY, false, e.x, e.y);
+      if (e.wheelX) OnWheel(this, e.wheelX, true, e.x, e.y);
+      return false;
+    case T::RawMotion:
+      if (relativeCaptured) {
+        double k = GetSettings().relativeSense / 10.0;
+        int dx = int(std::lround(e.dx * k)), dy = int(std::lround(e.dy * k));
+        if (dx || dy) kvm.SendMouseRelative(dx, dy);
       }
       return false;
-    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: OnMouseButton(a, 0, true, lp); return false;
-    case WM_LBUTTONUP: OnMouseButton(a, 0, false, lp); return false;
-    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: OnMouseButton(a, 1, true, lp); return false;
-    case WM_RBUTTONUP: OnMouseButton(a, 1, false, lp); return false;
-    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: OnMouseButton(a, 2, true, lp); return false;
-    case WM_MBUTTONUP: OnMouseButton(a, 2, false, lp); return false;
-    case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
-      OnMouseButton(a, GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 3 : 4, true, lp);
-      *result = TRUE;
-      return true;
-    case WM_XBUTTONUP:
-      OnMouseButton(a, GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 3 : 4, false, lp);
-      *result = TRUE;
-      return true;
-    case WM_MOUSEWHEEL:
-      OnWheel(a, GET_WHEEL_DELTA_WPARAM(wp), false, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-      return false;
-    case WM_MOUSEHWHEEL:
-      OnWheel(a, GET_WHEEL_DELTA_WPARAM(wp), true, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-      return false;
-    case WM_INPUT:
-      if (a->relativeCaptured) {
-        RAWINPUT ri;
-        UINT sz = sizeof(ri);
-        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != UINT(-1) &&
-            ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
-          double k = GetSettings().relativeSense / 10.0;
-          int dx = int(std::lround(ri.data.mouse.lLastX * k)), dy = int(std::lround(ri.data.mouse.lLastY * k));
-          if (dx || dy) a->kvm.SendMouseRelative(dx, dy);
-        }
-      }
-      return false;
-    case WM_ACTIVATEAPP:
-      if (!wp) a->ReleaseAllInput();
-      return false;
-    case WM_KILLFOCUS:
-      a->kvm.ReleaseAllKeys();
+    case T::FocusLost:
+      ReleaseAllInput();
       return false;
   }
   return false;
+}
+
+void App::UpdateCursor() {
+  bool hide = screen == Screen::Main && !CaptureMode() && !GetSettings().showCursor && status.mouseAbsolute &&
+              !relativeCaptured && InVideo(this, mouseX, mouseY);
+  if (hide == cursorHideState || !view) return;
+  cursorHideState = hide;
+  view->SetCursorHidden(hide);
 }
 
 // ------------------------------------------------------------------ Per-frame work
@@ -589,6 +549,7 @@ void App::Tick() {
   stats = pipeline.Stats();
   UpdateVideo(*this);
   SendPendingMouse(*this);
+  UpdateCursor();
 }
 
 void App::LayoutVideo(float aw, float ah) {
@@ -668,17 +629,20 @@ void App::Shutdown() {
 
 int RunSelfTest(App& app) {
   LogF("=== self test ===");
-  int dev = app.renderer.CudaDevice();
-  cudaSetDevice(dev);
-  cudaStream_t st = app.renderStream;
+  int dev = app.renderer.GpuDevice();
+  gpu::SetDevice(dev);
+  GpuStream st = app.renderStream;
   const int W = 1920, H = 1080;
   GpuImage a, b;
   a.Alloc(W, H);
   b.Alloc(W, H);
-  cudaMemset2D(a.ptr, a.pitch, 40, size_t(W) * 4, H);
-  cudaMemset2D(b.ptr, b.pitch, 200, size_t(W) * 4, H);
+  gpu::Memset2D(a.ptr, a.pitch, 40, size_t(W) * 4, H, st);
+  gpu::Memset2D(b.ptr, b.pitch, 200, size_t(W) * 4, H, st);
+  gpu::Sync(st);
   int failures = 0;
-  if (!VfxInitLibrary(nullptr)) { LogF("selftest: VFX SDK missing"); return 2; }
+  LogF("selftest: %s on %s, GPU backend %s", PlatformName(), app.renderer.AdapterName().c_str(), gpu::BackendName());
+  if (!VfxInitLibrary(nullptr)) { LogF("selftest: no frame generation backend"); return 2; }
+  LogF("selftest: frame generation backend %s", VfxBackendName());
 
   for (int q = 0; q <= 2; ++q) {
     FrameGen fg;
@@ -686,32 +650,39 @@ int RunSelfTest(App& app) {
     double t0 = NowSec();
     if (!fg.Init(W, H, q, st, &err)) { LogF("selftest: FrameGen q%d init FAILED: %s", q, err.c_str()); ++failures; continue; }
     LogF("selftest: FrameGen q%d init %.0f ms", q, (NowSec() - t0) * 1000);
-    for (int i = 0; i < 5; ++i) { fg.Run(a, b, 0.5f, false); cudaStreamSynchronize(st); }  // warm up
+    for (int i = 0; i < 5; ++i) { fg.Run(a, b, 0.5f, false); gpu::Sync(st); }  // warm up
     const int N = 60;
     t0 = NowSec();
     const GpuImage* out = nullptr;
     for (int i = 0; i < N; ++i) out = fg.Run(a, b, float(i % 9 + 1) / 10.0f, false);
-    cudaStreamSynchronize(st);
+    gpu::Sync(st);
     double ms = (NowSec() - t0) * 1000 / N;
     unsigned char px[4] = {};
-    if (out) cudaMemcpy(px, out->ptr + (H / 2) * out->pitch + (W / 2) * 4, 4, cudaMemcpyDeviceToHost);
+    if (out) {
+      gpu::Copy1D(px, out->ptr + (H / 2) * out->pitch + (W / 2) * 4, 4, gpu::Copy::DeviceToHost, st);
+      gpu::Sync(st);
+    }
     LogF("selftest: FrameGen q%d 1080p: %.2f ms/frame (max %.0f fps), mid pixel %u,%u,%u", q, ms, 1000 / ms, px[0], px[1], px[2]);
     if (!out) ++failures;
   }
 
-  int modes[] = {3, 21, 23};
+  // NVIDIA: three representative VSR modes. Other backends: their own modes.
+  std::vector<int> modes;
+  if (kVsrModeCount > 10) modes = {3, 21, 23};
+  else for (int i = 0; i < kVsrModeCount; ++i) modes.push_back(kVsrModes[i].value);
   for (int m : modes) {
     SuperRes sr;
     std::string err;
-    if (!sr.Init(W, H, 2560, 1440, m, st, &err)) { LogF("selftest: VSR mode %d init FAILED: %s", m, err.c_str()); ++failures; continue; }
+    if (!sr.Init(W, H, 2560, 1440, m, st, &err)) { LogF("selftest: SR mode %d init FAILED: %s", m, err.c_str()); ++failures; continue; }
     GpuImage o;
-    o.Alloc(2560, 1440);
+    o.Alloc(sr.OutWidth(), sr.OutHeight());
     for (int i = 0; i < 3; ++i) sr.Run(a, o);
-    cudaStreamSynchronize(st);
+    gpu::Sync(st);
     double t0 = NowSec();
     for (int i = 0; i < 30; ++i) sr.Run(a, o);
-    cudaStreamSynchronize(st);
-    LogF("selftest: VSR mode %d 1080p->1440p: %.2f ms/frame", m, (NowSec() - t0) * 1000 / 30);
+    gpu::Sync(st);
+    LogF("selftest: SR mode %d 1080p->%dx%d: %.2f ms/frame", m, sr.OutWidth(), sr.OutHeight(),
+         (NowSec() - t0) * 1000 / 30);
   }
   LogF("=== self test done, %d failure(s) ===", failures);
   return failures ? 1 : 0;
@@ -745,7 +716,7 @@ int RunCaptureTest(App& app) {
   LogF("capturetest: audio match -> %s", ai >= 0 ? ains[ai].name.c_str() : "(none)");
   if (ai >= 0) app.audio.Start(ains[ai]);
   for (int i = 0; i < 10; ++i) {
-    Sleep(500);
+    SleepMs(500);
     AudioStatus as = app.audio.Status();
     LogF("capturetest: audio active=%d err=\"%s\" peak %.3f queued %.0f ms -> %s", as.active, as.error.c_str(), as.peak,
          as.latencyMs, as.output.c_str());
@@ -784,7 +755,7 @@ int RunKvmAudioTest(App& app) {
     app.kvmPlayer.Push(pcm, n, rate, ch);
   });
   for (int i = 0; i < 20; ++i) {
-    Sleep(500);
+    SleepMs(500);
     KvmStatus st = app.kvm.Status();
     AudioStatus as = app.kvmPlayer.Status();
     LogF("kvmaudiotest: t=%.1fs state=%s connected=%d err=\"%s\" samples=%lld peak %.3f queued %.0f ms -> %s",

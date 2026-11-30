@@ -8,10 +8,22 @@ extern "C" {
 #include <libavutil/opt.h>
 }
 
+#include <cstring>
+
+#if defined(VIDBOX_GPU_CUDA)
+static constexpr AVHWDeviceType kHwType = AV_HWDEVICE_TYPE_CUDA;
+static constexpr AVPixelFormat kHwFormat = AV_PIX_FMT_CUDA;
+static constexpr const char* kHwName = "NVDEC";
+#else
+static constexpr AVHWDeviceType kHwType = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
+static constexpr AVPixelFormat kHwFormat = AV_PIX_FMT_VIDEOTOOLBOX;
+static constexpr const char* kHwName = "VideoToolbox";
+#endif
+
 static enum AVPixelFormat GetHwFormat(AVCodecContext*, const enum AVPixelFormat* fmts) {
   for (const enum AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; ++p)
-    if (*p == AV_PIX_FMT_CUDA) return *p;
-  LogF("decoder: CUDA surface format not offered, using software");
+    if (*p == kHwFormat) return *p;
+  LogF("decoder: %s surface format not offered, using software", kHwName);
   return fmts[0];
 }
 
@@ -22,11 +34,12 @@ void VideoDecoder::Shutdown() {
   if (hwDevice_) av_buffer_unref(&hwDevice_);
   if (frame_) av_frame_free(&frame_);
   if (pkt_) av_packet_free(&pkt_);
-  if (stage_) { cudaFree(stage_); stage_ = nullptr; stageSize_ = 0; }
+  if (swFrame_) av_frame_free(&swFrame_);
+  if (stage_) { gpu::Free(stage_); stage_ = nullptr; stageSize_ = 0; }
 }
 
-bool VideoDecoder::Init(int cudaDevice, cudaStream_t stream, std::string* err, Codec codec) {
-  device_ = cudaDevice;
+bool VideoDecoder::Init(int gpuDevice, GpuStream stream, std::string* err, Codec codec) {
+  device_ = gpuDevice;
   stream_ = stream;
   codec_ = codec;
   if (!frame_) frame_ = av_frame_alloc();
@@ -38,7 +51,7 @@ bool VideoDecoder::Init(int cudaDevice, cudaStream_t stream, std::string* err, C
     return false;
   }
   if (OpenCodec(true)) return true;
-  LogF("decoder: NVDEC unavailable, falling back to software decode");
+  LogF("decoder: %s unavailable, falling back to software decode", kHwName);
   if (OpenCodec(false)) return true;
   if (err) *err = "Could not open an H.264 decoder";
   return false;
@@ -67,15 +80,18 @@ bool VideoDecoder::OpenCodec(bool useHw) {
       LogF("decoder: FFmpeg %s, hw device types: %s", av_version_info(), types.c_str());
     }
     AVDictionary* opts = nullptr;
+    std::string dev;
+#if defined(VIDBOX_GPU_CUDA)
     av_dict_set(&opts, "primary_ctx", "1", 0);  // share the CUDA primary context with our kernels
-    std::string dev = std::to_string(device_);
-    int r = av_hwdevice_ctx_create(&hwDevice_, AV_HWDEVICE_TYPE_CUDA, dev.c_str(), opts, 0);
+    dev = std::to_string(device_);
+#endif
+    int r = av_hwdevice_ctx_create(&hwDevice_, kHwType, dev.empty() ? nullptr : dev.c_str(), opts, 0);
     av_dict_free(&opts);
     if (r < 0) {
-      // A separate context would make NVDEC surfaces unreadable from our kernels; use software instead.
+      // On CUDA a separate context would make NVDEC surfaces unreadable from our kernels; use software instead.
       char e[128];
       av_strerror(r, e, sizeof(e));
-      LogF("decoder: CUDA primary context unavailable (%s)", e);
+      LogF("decoder: %s device unavailable (%s)", kHwName, e);
       avcodec_free_context(&ctx_);
       return false;
     }
@@ -93,7 +109,8 @@ bool VideoDecoder::OpenCodec(bool useHw) {
     return false;
   }
   hw_ = useHw;
-  LogF("decoder: opened %s", useHw ? "NVDEC (CUDA)" : "software");
+  hwName_ = kHwName;
+  LogF("decoder: opened %s", useHw ? kHwName : "software");
   return true;
 }
 
@@ -133,6 +150,21 @@ bool VideoDecoder::ConvertFrame(AVFrame* f, GpuImage& out) {
   if (forceFull_ >= 0) cp.fullRange = forceFull_ != 0;
   if (force709_ >= 0) cp.bt709 = force709_ != 0;
 
+#if !defined(VIDBOX_GPU_CUDA)
+  if (f->format == kHwFormat) {
+    // VideoToolbox: bring the (unified-memory) surface into a CPU frame, then take the software path below.
+    if (!swFrame_) swFrame_ = av_frame_alloc();
+    av_frame_unref(swFrame_);
+    if (av_hwframe_transfer_data(swFrame_, f, 0) < 0) {
+      static bool warned = false;
+      if (!warned) { LogF("decoder: could not read a VideoToolbox frame"); warned = true; }
+      return false;
+    }
+    swFrame_->color_range = f->color_range;
+    swFrame_->colorspace = f->colorspace;
+    f = swFrame_;
+  }
+#else
   if (f->format == AV_PIX_FMT_CUDA) {
     AVHWFramesContext* fc = reinterpret_cast<AVHWFramesContext*>(f->hw_frames_ctx->data);
     if (fc->sw_format != AV_PIX_FMT_NV12) {
@@ -142,9 +174,10 @@ bool VideoDecoder::ConvertFrame(AVFrame* f, GpuImage& out) {
     }
     LaunchNv12ToRgba(f->data[0], f->linesize[0], f->data[1], f->linesize[1], out, cp, stream_);
     // The surface goes back to FFmpeg's pool after this returns, so finish reading it now.
-    cudaStreamSynchronize(stream_);
+    gpu::Sync(stream_);
     return true;
   }
+#endif
 
   // Software frame: upload planes, then convert on the GPU.
   if (f->format == AV_PIX_FMT_YUV422P || f->format == AV_PIX_FMT_YUVJ422P) {
@@ -152,18 +185,19 @@ bool VideoDecoder::ConvertFrame(AVFrame* f, GpuImage& out) {
     size_t ySize = size_t(w) * h, cSize = size_t(cw) * h;
     size_t need = ySize + cSize * 2;
     if (stageSize_ < need) {
-      if (stage_) cudaFree(stage_);
-      if (cudaMalloc(&stage_, need) != cudaSuccess) { stage_ = nullptr; stageSize_ = 0; return false; }
+      if (stage_) gpu::Free(stage_);
+      stage_ = static_cast<uint8_t*>(gpu::Alloc(need));
+      if (!stage_) { stageSize_ = 0; return false; }
       stageSize_ = need;
     }
     uint8_t* dy = stage_;
     uint8_t* du = stage_ + ySize;
     uint8_t* dv = du + cSize;
-    cudaMemcpy2DAsync(dy, w, f->data[0], f->linesize[0], w, h, cudaMemcpyHostToDevice, stream_);
-    cudaMemcpy2DAsync(du, cw, f->data[1], f->linesize[1], cw, h, cudaMemcpyHostToDevice, stream_);
-    cudaMemcpy2DAsync(dv, cw, f->data[2], f->linesize[2], cw, h, cudaMemcpyHostToDevice, stream_);
+    gpu::Copy2D(dy, w, f->data[0], f->linesize[0], w, h, gpu::Copy::HostToDevice, stream_);
+    gpu::Copy2D(du, cw, f->data[1], f->linesize[1], cw, h, gpu::Copy::HostToDevice, stream_);
+    gpu::Copy2D(dv, cw, f->data[2], f->linesize[2], cw, h, gpu::Copy::HostToDevice, stream_);
     LaunchI422ToRgba(dy, w, du, cw, dv, cw, out, cp, stream_);
-    cudaStreamSynchronize(stream_);
+    gpu::Sync(stream_);
     return true;
   }
   if (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P || f->format == AV_PIX_FMT_NV12) {
@@ -173,23 +207,24 @@ bool VideoDecoder::ConvertFrame(AVFrame* f, GpuImage& out) {
     size_t cSize = nv12 ? size_t(cw) * 2 * ch : size_t(cw) * ch;
     size_t need = ySize + cSize * (nv12 ? 1 : 2);
     if (stageSize_ < need) {
-      if (stage_) cudaFree(stage_);
-      if (cudaMalloc(&stage_, need) != cudaSuccess) { stage_ = nullptr; stageSize_ = 0; return false; }
+      if (stage_) gpu::Free(stage_);
+      stage_ = static_cast<uint8_t*>(gpu::Alloc(need));
+      if (!stage_) { stageSize_ = 0; return false; }
       stageSize_ = need;
     }
     uint8_t* dy = stage_;
     uint8_t* d1 = stage_ + ySize;
-    cudaMemcpy2DAsync(dy, w, f->data[0], f->linesize[0], w, h, cudaMemcpyHostToDevice, stream_);
+    gpu::Copy2D(dy, w, f->data[0], f->linesize[0], w, h, gpu::Copy::HostToDevice, stream_);
     if (nv12) {
-      cudaMemcpy2DAsync(d1, cw * 2, f->data[1], f->linesize[1], cw * 2, ch, cudaMemcpyHostToDevice, stream_);
+      gpu::Copy2D(d1, cw * 2, f->data[1], f->linesize[1], cw * 2, ch, gpu::Copy::HostToDevice, stream_);
       LaunchNv12ToRgba(dy, w, d1, cw * 2, out, cp, stream_);
     } else {
       uint8_t* d2 = d1 + cSize;
-      cudaMemcpy2DAsync(d1, cw, f->data[1], f->linesize[1], cw, ch, cudaMemcpyHostToDevice, stream_);
-      cudaMemcpy2DAsync(d2, cw, f->data[2], f->linesize[2], cw, ch, cudaMemcpyHostToDevice, stream_);
+      gpu::Copy2D(d1, cw, f->data[1], f->linesize[1], cw, ch, gpu::Copy::HostToDevice, stream_);
+      gpu::Copy2D(d2, cw, f->data[2], f->linesize[2], cw, ch, gpu::Copy::HostToDevice, stream_);
       LaunchI420ToRgba(dy, w, d1, cw, d2, cw, out, cp, stream_);
     }
-    cudaStreamSynchronize(stream_);
+    gpu::Sync(stream_);
     return true;
   }
   static bool warned = false;

@@ -1,4 +1,4 @@
-#include "input.h"
+#include "keymap_win32.h"
 
 // Scancode set 1 -> KeyboardEvent.code. Index = scancode (0..0x7F); [1] = with E0 (extended) prefix.
 static const char* kScan[0x80][2] = {};

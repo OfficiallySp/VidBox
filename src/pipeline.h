@@ -1,7 +1,7 @@
 #pragma once
 #include "common.h"
 #include "decoder.h"
-#include "kernels.h"
+#include "gpu/kernels.h"
 #include "vfx.h"
 
 #include <array>
@@ -62,7 +62,7 @@ class Pipeline {
     bool starved = false; // content time ran past the newest frame
   };
 
-  bool Init(int cudaDevice, std::string* err);
+  bool Init(int gpuDevice, std::string* err);
   void Shutdown();
 
   // Media thread.
@@ -91,7 +91,7 @@ class Pipeline {
   void SetSrState(const std::string& s) { std::lock_guard<std::mutex> l(statMu_); srState_ = s; }
 
   int device_ = 0;
-  cudaStream_t decStream_ = nullptr;
+  GpuStream decStream_ = nullptr;
   VideoDecoder decoder_;
   VideoDecoder mjpeg_;           // opened on first MJPEG frame
   uint8_t* rawStage_ = nullptr;  // device copy of an uncompressed capture frame

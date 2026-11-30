@@ -91,7 +91,7 @@ class KvmClient {
   void Post(std::function<void()> fn);
   void HandleEvent(const nlohmann::json& j);
   void SendHid(const void* data, size_t len);
-  HttpResponse Api(const wchar_t* method, const std::string& path, const std::string& body = {},
+  HttpResponse Api(const char* method, const std::string& path, const std::string& body = {},
                    const std::string& ct = {});
 
   HttpClient http_;

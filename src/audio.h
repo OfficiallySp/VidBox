@@ -1,4 +1,7 @@
 #pragma once
+// Audio playback.
+//   Windows       platform/win32/audio_wasapi.cpp (WASAPI shared mode)
+//   Linux, macOS  platform/posix/audio_miniaudio.cpp (miniaudio: PipeWire/PulseAudio/ALSA, CoreAudio)
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -7,7 +10,7 @@
 
 struct AudioDevice {
   std::string name;  // friendly name (UTF-8)
-  std::string id;    // endpoint id (UTF-8)
+  std::string id;    // endpoint id (UTF-8); the name on Linux and macOS
 };
 
 struct AudioStatus {
@@ -21,8 +24,8 @@ struct AudioStatus {
   int sampleRate = 0, channels = 0;
 };
 
-// Plays a capture card's audio input on the default output device (WASAPI shared mode). The output stream is
-// opened in the input's format and Windows resamples, so any rate/channel layout works.
+// Plays a capture card's audio input on the default output device. The output stream is opened in the input's
+// format and the OS (or miniaudio) resamples, so any rate/channel layout works.
 class AudioPassthrough {
  public:
   ~AudioPassthrough() { Stop(); }
@@ -47,7 +50,8 @@ class AudioPassthrough {
 
   std::atomic<bool> running_{false};
   std::thread thread_;
-  void* stopEvent_ = nullptr;
+  void* stopEvent_ = nullptr;          // Windows event
+  std::atomic<bool> stopRequested_{false};
   std::atomic<float> volume_{1.0f};
   std::atomic<bool> muted_{false};
   std::atomic<double> extraDelayMs_{0};
@@ -80,7 +84,8 @@ class PcmPlayer {
   int rate_ = 48000, channels_ = 2;
   std::atomic<bool> running_{false};
   std::thread thread_;
-  void* stopEvent_ = nullptr;
+  void* stopEvent_ = nullptr;          // Windows event
+  std::atomic<bool> stopRequested_{false};
   std::atomic<float> volume_{1.0f};
   std::atomic<bool> muted_{false};
   std::atomic<double> extraDelayMs_{0};

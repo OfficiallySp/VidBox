@@ -1,28 +1,33 @@
 #pragma once
-#include <windows.h>
-#include <d3d11.h>
-#include <dxgi1_6.h>
+// Presents the video in the host's view, paced to the display.
+//   Windows  platform/win32/renderer_d3d11.cpp  D3D11 flip-model swap chain, CUDA-D3D11 interop
+//   Linux    platform/linux/renderer_gl.cpp     OpenGL (GLX) on the X11 window, CUDA-OpenGL interop
+//   macOS    platform/macos/renderer_metal.mm   Metal on a CAMetalLayer, reading the pipeline's buffers directly
+#include "gpu/kernels.h"
+
+#include <memory>
 #include <string>
 
-#include "kernels.h"
-
-struct cudaGraphicsResource;
+class VideoHost;
 
 class Renderer {
  public:
-  bool Init(HWND hwnd, std::string* err);
+  enum class PresentResult { Ok, Occluded, Error };
+
+  Renderer();
+  ~Renderer();
+  bool Init(VideoHost* host, std::string* err);
   void Shutdown();
   void Resize(int w, int h);
 
-  // Blocks until the swap chain can accept a new frame (keeps latency at one frame).
-  void WaitForNextFrame();
+  // A handle VideoHost::Wait can wait on until the next frame can be queued (Windows), else nullptr: Present then
+  // blocks for vsync itself.
+  void* FrameWaitHandle() const;
   void BeginFrame(float r, float g, float b);
-  HRESULT Present(bool vsync);  // DXGI_STATUS_OCCLUDED when nothing is visible
-  HANDLE FrameWaitHandle() const { return frameWait_; }  // what WaitForNextFrame waits on
+  PresentResult Present(bool vsync);
 
-  // Copies a CUDA image into the display texture (recreating it on size change).
-  bool UploadVideo(const GpuImage& img, cudaStream_t stream);
-  ID3D11ShaderResourceView* VideoSrv() const { return videoSrv_; }
+  // Copies a GPU image into the display texture (recreating it on size change).
+  bool UploadVideo(const GpuImage& img, GpuStream stream);
   int VideoWidth() const { return videoW_; }
   int VideoHeight() const { return videoH_; }
   bool HasVideo() const { return hasVideo_; }
@@ -30,43 +35,22 @@ class Renderer {
   void DrawVideo(float x0, float y0, float x1, float y1);
   void ClearVideo() { hasVideo_ = false; }
 
-  ID3D11Device* Device() const { return device_; }
-  ID3D11DeviceContext* Context() const { return context_; }
-  int CudaDevice() const { return cudaDevice_; }
-  const std::wstring& AdapterName() const { return adapterName_; }
+  // The GPU the pipeline must use (a CUDA device; 0 on Metal).
+  int GpuDevice() const { return gpuDevice_; }
+  const std::string& AdapterName() const { return adapterName_; }
   bool TearingSupported() const { return tearing_; }
-  // Refresh rate of the monitor the window is on (Hz).
+  // Refresh rate of the display the view is on (Hz).
   double RefreshRate();
 
+  struct Impl;
+
  private:
-  void CreateRenderTarget();
-  void CleanupRenderTarget();
-  bool EnsureVideoTexture(int w, int h);
-  bool EnsureBlit();
-
-  HWND hwnd_ = nullptr;
-  IDXGIFactory6* factory_ = nullptr;
-  ID3D11Device* device_ = nullptr;
-  ID3D11DeviceContext* context_ = nullptr;
-  IDXGISwapChain2* swap_ = nullptr;
-  HANDLE frameWait_ = nullptr;
-  ID3D11RenderTargetView* rtv_ = nullptr;
-  bool tearing_ = false;
-  int cudaDevice_ = 0;
-  std::wstring adapterName_;
-
-  ID3D11Texture2D* videoTex_ = nullptr;
-  ID3D11ShaderResourceView* videoSrv_ = nullptr;
-  cudaGraphicsResource* videoRes_ = nullptr;
+  std::unique_ptr<Impl> impl_;
   int videoW_ = 0, videoH_ = 0;
   bool hasVideo_ = false;
-
-  // DrawVideo's pipeline (created on first use)
-  ID3D11VertexShader* blitVs_ = nullptr;
-  ID3D11PixelShader* blitPs_ = nullptr;
-  ID3D11Buffer* blitCb_ = nullptr;  // scaler parameters
-  bool blitFailed_ = false;
-
+  int gpuDevice_ = 0;
+  std::string adapterName_;
+  bool tearing_ = false;
   double refreshHz_ = 60.0;
   double refreshQueried_ = 0.0;
 };

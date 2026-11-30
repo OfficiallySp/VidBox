@@ -6,6 +6,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -21,6 +22,12 @@ std::string PathUtf8(const std::filesystem::path& p) {
   std::u8string s = p.u8string();
   return std::string(s.begin(), s.end());
 }
+
+std::filesystem::path PathFromUtf8(const std::string& s) {
+  return std::filesystem::path(std::u8string(s.begin(), s.end()));
+}
+
+void SleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
 const char* PlatformName() {
 #if defined(_WIN32)
@@ -105,6 +112,11 @@ std::string UrlEncode(const std::string& s) {
     else { r += '%'; r += hex[c >> 4]; r += hex[c & 15]; }
   }
   return r;
+}
+
+void SecureZero(void* p, size_t n) {
+  volatile unsigned char* v = static_cast<volatile unsigned char*>(p);
+  while (n--) *v++ = 0;
 }
 
 void RateCounter::Tick(double now) {
