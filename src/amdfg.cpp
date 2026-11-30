@@ -94,6 +94,7 @@ void AmdFrameGen::Shutdown() {
   quality_ = -1;
   misses_ = 0;
   broken_ = false;
+  primed_ = false;
 }
 
 bool AmdFrameGen::Init(int width, int height, int quality, std::string* err) {
@@ -229,6 +230,13 @@ const GpuImage* AmdFrameGen::Run(const GpuImage& prev, uint64_t prevId, const Gp
     lastId_ = 0;
     if (!Submit(prev)) return nullptr;
     DropOutputs();
+    if (!primed_) {
+      // After Init, FRC's first output is a copy of the frame before rather than a midpoint (seen on a Radeon 8060S,
+      // AMF 1.5.3, at every quality). Giving it the first frame twice fixes that, at no cost afterwards.
+      if (!Submit(prev)) return nullptr;
+      DropOutputs();
+      primed_ = true;
+    }
   }
   lastId_ = 0;
   if (!Submit(next)) return nullptr;

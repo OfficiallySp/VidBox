@@ -55,4 +55,5 @@ class AmdFrameGen : public FrameGenerator {
   int failures_ = 0;      // logged up to a few times
   int misses_ = 0;        // consecutive runs without output
   bool broken_ = false;   // FRC stopped producing frames: Ready() turns false and the app shows real frames
+  bool primed_ = false;   // FRC has been given its first frame twice (see Run)
 };
