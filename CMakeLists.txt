@@ -226,6 +226,9 @@ else()
     file(GLOB FFMPEG_RUNTIME ${VIDBOX_FFMPEG_DIR}/bin/*.dll)
   else()
     include(FetchContent)
+    if(POLICY CMP0169)
+      cmake_policy(SET CMP0169 OLD)  # FetchContent_Populate: miniaudio is header-only, nothing to add_subdirectory
+    endif()
     FetchContent_Declare(miniaudio
       URL https://github.com/mackron/miniaudio/archive/refs/tags/0.11.21.tar.gz
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
@@ -249,11 +252,11 @@ else()
       file(GLOB FFMPEG_RUNTIME ${VIDBOX_FFMPEG_DIR}/lib/libav*.[0-9]*.dylib)
     else()
       find_package(X11 REQUIRED)
-      find_package(OpenGL REQUIRED COMPONENTS OpenGL GLX)
+      find_package(OpenGL REQUIRED)  # libGL: OpenGL plus GLX (present with every NVIDIA driver)
       if(NOT X11_Xi_FOUND OR NOT X11_Xrandr_FOUND)
         message(FATAL_ERROR "libXi and libXrandr development files are required (libxi-dev libxrandr-dev).")
       endif()
-      target_link_libraries(VidBoxCore PRIVATE X11::X11 X11::Xi X11::Xrandr OpenGL::OpenGL OpenGL::GLX)
+      target_link_libraries(VidBoxCore PRIVATE X11::X11 X11::Xi X11::Xrandr OpenGL::GL)
       # libsecret (the desktop's password store) is loaded at run time if present; only its headers are needed.
       find_package(PkgConfig)
       if(PKG_CONFIG_FOUND)
