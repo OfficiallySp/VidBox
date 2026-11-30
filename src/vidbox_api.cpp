@@ -1,6 +1,9 @@
-// VidBoxCore.dll: runs App (core.cpp) on an engine thread and exposes it through the C API in vidbox_api.h.
+// VidBoxCore.dll (Windows engine): runs App (core.cpp) on an engine thread and exposes it through the C API in
+// vidbox_api.h. Other platforms build src/platform/engine_unsupported.cpp instead (see docs/PORTING.md).
 #define VIDBOX_CORE_EXPORTS
 #include "vidbox_api.h"
+
+#include <windows.h>
 
 #include "app.h"
 #include "common.h"
@@ -81,6 +84,9 @@ json BuildState(App& app) {
   const Settings& s = GetSettings();
   json j;
   j["apiVersion"] = VB_API_VERSION;
+  j["platform"] = PlatformName();
+  j["engineAvailable"] = true;
+  j["canRememberPassword"] = CanProtectStrings();
   j["screen"] = app.screen == Screen::Main ? "main" : app.screen == Screen::Connecting ? "connecting" : "login";
   json st = s.ToJson();
   st.erase("password");  // DPAPI blob: never leaves the engine
@@ -538,7 +544,8 @@ VB_API void vb_stop(void) {
   timeEndPeriod(1);
 }
 
-VB_API HWND vb_attach(HWND parent) {
+VB_API vb_native_handle vb_attach(vb_native_handle parentHandle) {
+  HWND parent = static_cast<HWND>(parentHandle);
   Engine* e = g_engine;
   HWND v = e ? e->hwnd.load() : nullptr;
   if (!v || !parent) return nullptr;

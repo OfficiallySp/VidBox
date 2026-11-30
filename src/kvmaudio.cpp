@@ -4,8 +4,6 @@
 
 #include <rtc/rtc.hpp>
 
-#include <wincrypt.h>
-
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -23,26 +21,10 @@ using nlohmann::json;
 // ------------------------------------------------------------------ helpers
 
 static std::string B64Encode(const std::string& s) {
-  DWORD n = 0;
-  DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
-  if (!CryptBinaryToStringA(reinterpret_cast<const BYTE*>(s.data()), DWORD(s.size()), flags, nullptr, &n)) return {};
-  std::string out(n, '\0');
-  if (!CryptBinaryToStringA(reinterpret_cast<const BYTE*>(s.data()), DWORD(s.size()), flags, out.data(), &n)) return {};
-  out.resize(n);
-  while (!out.empty() && (out.back() == '\0' || out.back() == '\r' || out.back() == '\n')) out.pop_back();
-  return out;
+  return Base64Encode(reinterpret_cast<const uint8_t*>(s.data()), s.size());
 }
 
-static std::string B64Decode(const std::string& s) {
-  DWORD n = 0;
-  if (!CryptStringToBinaryA(s.c_str(), DWORD(s.size()), CRYPT_STRING_BASE64, nullptr, &n, nullptr, nullptr)) return {};
-  std::string out(n, '\0');
-  if (!CryptStringToBinaryA(s.c_str(), DWORD(s.size()), CRYPT_STRING_BASE64, reinterpret_cast<BYTE*>(out.data()), &n,
-                            nullptr, nullptr))
-    return {};
-  out.resize(n);
-  return out;
-}
+static std::string B64Decode(const std::string& s) { return Base64Decode(s); }
 
 static void InitRtcLogging() {
   static std::once_flag once;

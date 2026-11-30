@@ -5,7 +5,7 @@ namespace VidBox.UI;
 
 internal static class Program
 {
-    // Checks that run without the UI; results go to %APPDATA%\VidBox\vidbox.log.
+    // Checks that run without the UI; results go to vidbox.log in Paths.DataDir.
     private static readonly string[] TestModes = ["selftest", "capture-test", "kvm-audio-test"];
 
     [STAThread]
@@ -32,7 +32,7 @@ internal static class Program
         }
         catch (DllNotFoundException)
         {
-            return 2;  // VidBoxCore.dll or FFmpeg missing next to the exe
+            return 2;  // the engine library (or, on Windows, FFmpeg) missing next to the app
         }
     }
 }

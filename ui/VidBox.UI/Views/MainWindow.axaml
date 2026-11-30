@@ -29,11 +29,11 @@
     <Border x:Name="TitleBar" DockPanel.Dock="Top" Classes="bar titlebar" BorderThickness="0,0,0,1" Height="32"
             IsVisible="{Binding ShowChrome}" chrome:WindowDecorationProperties.ElementRole="TitleBar">
       <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel Orientation="Horizontal" Spacing="8" Margin="14,0,0,0" IsHitTestVisible="False">
+        <StackPanel x:Name="TitleContent" Orientation="Horizontal" Spacing="8" Margin="14,0,0,0" IsHitTestVisible="False">
           <TextBlock Classes="titleicon" Text="&#xE714;" />
           <TextBlock Classes="titletext" Text="{Binding $parent[Window].Title}" />
         </StackPanel>
-        <StackPanel Grid.Column="2" Orientation="Horizontal">
+        <StackPanel x:Name="CaptionButtons" Grid.Column="2" Orientation="Horizontal">
           <Button Classes="caption" Content="&#xE921;" Click="OnMinimizeClick" ToolTip.Tip="Minimize"
                   AutomationProperties.Name="Minimize" chrome:WindowDecorationProperties.ElementRole="User" />
           <Button x:Name="MaximizeButton" Classes="caption" Content="&#xE922;" Click="OnMaximizeClick"

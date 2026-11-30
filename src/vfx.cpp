@@ -20,7 +20,7 @@ bool VfxInitLibrary(std::string* sdkDirOut) {
   static int state = 0;  // 0 untried, 1 ok, 2 failed
   if (state == 0) {
     // Prefer a copy shipped next to the exe (vfx\bin), else the SDK the app was built against.
-    std::string candidates[] = {Narrow(ExeDir()) + "\\vfx", VIDBOX_VFX_SDK_DIR};
+    std::string candidates[] = {PathUtf8(ExeDir() / "vfx"), VIDBOX_VFX_SDK_DIR};
     for (auto& c : candidates) {
       if (c.empty()) continue;  // release builds have no SDK fallback
       std::string bin = c + "\\bin";
@@ -41,7 +41,7 @@ bool VfxInitLibrary(std::string* sdkDirOut) {
       NvCV_Status s = NvVFX_GetVersion(&ver);
       if (s == NVCV_SUCCESS) {
         LogF("vfx: SDK %u.%u.%u at %s", ver >> 24, (ver >> 16) & 255, (ver >> 8) & 255, g_sdkDir.c_str());
-        NvVFX_ConfigureLogger(NVCV_LOG_WARNING, Narrow(AppDataDir() + L"\\nvvfx.log").c_str(), nullptr, nullptr);
+        NvVFX_ConfigureLogger(NVCV_LOG_WARNING, PathUtf8(AppDataDir() / "nvvfx.log").c_str(), nullptr, nullptr);
         state = 1;
       } else {
         HMODULE h = LoadLibraryExA((g_binDir + "\\NVVideoEffects.dll").c_str(), nullptr,

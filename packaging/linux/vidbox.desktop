@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=VidBox
+GenericName=KVM and capture card viewer
+Comment=Client for the GL.iNet GLKVM and HDMI capture cards
+# Replace with the absolute path of the extracted VidBox folder when installing.
+Exec=VidBox
+Terminal=false
+Categories=AudioVideo;Video;Utility;
+StartupWMClass=VidBox

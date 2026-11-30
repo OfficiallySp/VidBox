@@ -1,0 +1,51 @@
+# Builds and packages VidBox for Linux and macOS (engine backend "unsupported": the app and settings, no video yet;
+# see docs/PORTING.md). The Windows build needs the NVIDIA Video Effects SDK and FFmpeg, which can't be in the
+# repository, so it stays a local build.cmd.
+name: cross-platform
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+          - os: macos-15
+            rid: osx-arm64
+          - os: macos-15
+            rid: osx-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja || true
+
+      - name: Build and package
+        run: ./build.sh --release --rid ${{ matrix.rid }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VidBox-${{ matrix.rid }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error

@@ -3,6 +3,11 @@
 Native Windows client for the GL.iNet GLKVM and for HDMI capture cards (formerly KVMBox). It replaces the browser and renders on the NVIDIA GPU, adding
 NVIDIA Video Frame Generation (VFG) and Video Super Resolution (VSR) for console play.
 
+**Platforms.** The full app runs on Windows. The app also builds for Linux (x64, arm64) and macOS (Apple
+silicon, Intel), but those builds have no video engine yet: they open, keep settings, and say that the video engine
+is not ported. To build them, see [Linux and macOS](#linux-and-macos). The porting plan is in
+[docs/PORTING.md](docs/PORTING.md).
+
 ## Requirements
 
 ### Hardware
@@ -118,6 +123,22 @@ Packaging is done by `scripts\package.ps1`. To check a package, extract it somew
 
 Before publishing a zip, check that NVIDIA's license terms (`vfx\license`) allow you to redistribute the Video
 Effects runtime with your app. FFmpeg is LGPL and is shipped as unmodified shared DLLs, which keeps it replaceable.
+
+## Linux and macOS
+
+Requirements: CMake 3.24 or later, a C++20 compiler (GCC 11+, Clang 14+ or Xcode 15+), Ninja (optional), and the
+[.NET 10 SDK](https://dotnet.microsoft.com/download). You don't need the NVIDIA SDK, FFmpeg or vcpkg for these builds.
+
+```
+./build.sh              # build/app/VidBox (needs .NET 10 installed to run)
+./build.sh --release    # dist/VidBox-<version>-linux-<arch>.tar.gz, or dist/VidBox-<version>-osx-<arch>.zip (VidBox.app)
+./build.sh --release --rid osx-x64   # Intel Mac package, built on an Apple silicon Mac (the engine library is universal)
+```
+
+The macOS app is signed ad-hoc only. To give it to other people, sign it with a Developer ID and notarize it.
+`.github/workflows/cross-platform.yml` builds all four Linux and macOS packages in CI.
+
+Settings and logs are in `~/.config/VidBox` (Linux) and `~/Library/Application Support/VidBox` (macOS).
 
 ## The app and the engine
 

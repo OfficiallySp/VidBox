@@ -1,7 +1,7 @@
 #include "settings.h"
 #include "common.h"
 
-#include <windows.h>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include "json.hpp"
@@ -28,7 +28,7 @@ static void GetEnum(const json& j, const char* key, E& out) {
 }
 
 bool Settings::Load() {
-  std::ifstream f(AppDataDir() + L"\\settings.json");
+  std::ifstream f(AppDataDir() / "settings.json");
   if (!f) return false;
   json j;
   try { f >> j; } catch (...) { return false; }
@@ -114,12 +114,15 @@ json Settings::ToJson() const {
 
 bool Settings::Save() const {
   json j = ToJson();
-  std::wstring path = AppDataDir() + L"\\settings.json";
-  std::wstring tmp = path + L".tmp";
+  std::filesystem::path path = AppDataDir() / "settings.json";
+  std::filesystem::path tmp = path;
+  tmp += ".tmp";
   {
     std::ofstream f(tmp, std::ios::trunc);
     if (!f) return false;
     f << j.dump(2);
   }
-  return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+  std::error_code ec;
+  std::filesystem::rename(tmp, path, ec);  // replaces an existing file on every platform
+  return !ec;
 }

@@ -24,7 +24,17 @@ public partial class MainWindow : Window
         // keyboard; it reports F11 itself (MainViewModel.ToggleFullscreenRequested) and forwards Esc to the console.
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
         _fullscreenTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Input, (_, _) => UpdateFullscreenBar());
+        if (!OperatingSystem.IsWindows())
+            AddHandler(PointerMovedEvent, (_, e) => _lastPointer = e.GetPosition(this), RoutingStrategies.Tunnel, handledEventsToo: true);
+        // macOS draws its own window buttons (top left) into the extended client area: drop ours and make room.
+        if (OperatingSystem.IsMacOS())
+        {
+            CaptionButtons.IsVisible = false;
+            TitleContent.Margin = new Thickness(78, 0, 0, 0);
+        }
     }
+
+    private Point? _lastPointer;
 
     protected override void OnOpened(EventArgs e)
     {
@@ -138,16 +148,25 @@ public partial class MainWindow : Window
             return;
         }
         bool show = DateTime.UtcNow < _showBarUntil;
-        if (!show && GetCursorPos(out POINT pt))
+        if (!show && CursorInWindow() is { } p)
         {
-            PixelPoint top = this.PointToScreen(new Point(0, 0));
-            double scale = RenderScaling;
-            double y = (pt.Y - top.Y) / scale, x = (pt.X - top.X) / scale;
+            double x = p.X, y = p.Y;
             bool inside = x >= 0 && x <= Bounds.Width && y >= -1 && y <= Bounds.Height;
             // Open at the very top edge; once open, stay open while the cursor is within the bar's area.
             show = inside && (y <= 3 || (FullscreenBar.IsOpen && y <= 90));
         }
         if (FullscreenBar.IsOpen != show) FullscreenBar.IsOpen = show;
+    }
+
+    // The cursor in window coordinates (DIPs). On Windows it's polled, since over the engine's child window Avalonia
+    // sees no pointer events. Elsewhere the engine has no native video view yet, so the last pointer event will do.
+    private Point? CursorInWindow()
+    {
+        if (!OperatingSystem.IsWindows()) return _lastPointer;
+        if (!GetCursorPos(out POINT pt)) return null;
+        PixelPoint top = this.PointToScreen(new Point(0, 0));
+        double scale = RenderScaling;
+        return new Point((pt.X - top.X) / scale, (pt.Y - top.Y) / scale);
     }
 
     [StructLayout(LayoutKind.Sequential)]

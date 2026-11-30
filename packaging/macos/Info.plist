@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template for VidBox.app (scripts/package.sh replaces @VERSION@ with vcpkg.json's version-string). -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>VidBox</string>
+  <key>CFBundleDisplayName</key>
+  <string>VidBox</string>
+  <key>CFBundleIdentifier</key>
+  <string>local.vidbox.VidBox</string>
+  <key>CFBundleExecutable</key>
+  <string>VidBox</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.utilities</string>
+  <!-- Needed once the capture card and audio backends are ported (AVFoundation asks for permission). -->
+  <key>NSCameraUsageDescription</key>
+  <string>VidBox shows the video from your HDMI capture card.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>VidBox plays the audio from your HDMI capture card.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>VidBox connects to your GL.iNet GLKVM on the local network.</string>
+</dict>
+</plist>

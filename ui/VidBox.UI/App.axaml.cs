@@ -44,7 +44,7 @@ public partial class App : Application
     {
         try
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VidBox");
+            string dir = Paths.DataDir;
             Directory.CreateDirectory(dir);
             File.AppendAllText(Path.Combine(dir, "ui-errors.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\n\n");
         }

@@ -4,10 +4,13 @@ using System.Text.Json.Nodes;
 
 namespace VidBox.UI.Native;
 
-/// <summary>P/Invoke surface of VidBoxCore.dll (src/vidbox_api.h).</summary>
+/// <summary>
+/// P/Invoke surface of the engine library (src/vidbox_api.h). .NET adds the platform's prefix and extension:
+/// VidBoxCore.dll on Windows, libVidBoxCore.so on Linux, libVidBoxCore.dylib on macOS.
+/// </summary>
 internal static partial class VidBoxCore
 {
-    private const string Dll = "VidBoxCore.dll";
+    private const string Dll = "VidBoxCore";
     public const int ExpectedApiVersion = 1;
 
     [LibraryImport(Dll)] public static partial int vb_api_version();
@@ -38,20 +41,23 @@ public sealed class Engine
         {
             int version = VidBoxCore.vb_api_version();
             if (version != VidBoxCore.ExpectedApiVersion)
-                return $"VidBoxCore.dll has API version {version}, this UI needs {VidBoxCore.ExpectedApiVersion}. Rebuild both.";
+                return $"{Paths.EngineFile} has API version {version}, this UI needs {VidBoxCore.ExpectedApiVersion}. Rebuild both.";
             int rc = VidBoxCore.vb_start();
             Started = true;  // even on failure: the state carries the reason, and vb_stop cleans up
             if (rc != 0)
-                return Poll()?.FatalError is { Length: > 0 } e ? e : "The VidBox engine failed to start (see %APPDATA%\\VidBox\\vidbox.log).";
+                return Poll()?.FatalError is { Length: > 0 } e ? e : $"The VidBox engine failed to start (see {Paths.LogFile}).";
             return null;
         }
         catch (DllNotFoundException ex)
         {
-            return "VidBoxCore.dll (or a DLL it needs, such as FFmpeg's) was not found next to VidBox.exe.\n\n" + ex.Message;
+            return OperatingSystem.IsWindows()
+                ? "VidBoxCore.dll (or a DLL it needs, such as FFmpeg's) was not found next to VidBox.exe.\n\n" + ex.Message
+                : $"{Paths.EngineFile} was not found next to the VidBox app.\n\n" + ex.Message;
         }
         catch (EntryPointNotFoundException ex)
         {
-            return "VidBoxCore.dll is out of date. Rebuild it with build.cmd.\n\n" + ex.Message;
+            string script = OperatingSystem.IsWindows() ? "build.cmd" : "build.sh";
+            return $"{Paths.EngineFile} is out of date. Rebuild it with {script}.\n\n" + ex.Message;
         }
     }
 

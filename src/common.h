@@ -1,27 +1,49 @@
 #pragma once
-#include <string>
-#include <cstdint>
 #include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <string>
 
-// Monotonic time in seconds (QueryPerformanceCounter).
+// Portable helpers shared by every engine backend. The OS-specific parts (paths, the password store) live in
+// src/platform/platform_win32.cpp and src/platform/platform_posix.cpp.
+
+// Monotonic time in seconds.
 double NowSec();
 
-// Log to %APPDATA%\VidBox\vidbox.log and the debugger.
+// Log to <AppDataDir>/vidbox.log (and the debugger on Windows).
 void LogF(const char* fmt, ...);
 
+// Per-user settings/log folder (created on demand):
+//   Windows  %APPDATA%\VidBox
+//   macOS    ~/Library/Application Support/VidBox
+//   Linux    $XDG_CONFIG_HOME/VidBox (default ~/.config/VidBox)
+std::filesystem::path AppDataDir();
+// Directory containing the executable.
+std::filesystem::path ExeDir();
+// A path as UTF-8 (std::filesystem's u8string is std::u8string in C++20).
+std::string PathUtf8(const std::filesystem::path& p);
+
+#ifdef _WIN32
 std::wstring Widen(const std::string& s);
 std::string Narrow(const std::wstring& s);
+#endif
 
-// %APPDATA%\VidBox (created on demand).
-std::wstring AppDataDir();
-// Directory containing VidBox.exe.
-std::wstring ExeDir();
-
-// DPAPI helpers (current-user scope) for remembering the password.
-std::string ProtectString(const std::string& plain);    // returns base64
+// Password store for "remember password" (current-user scope). Returns an opaque base64 string, or "" when the
+// platform has no store (yet): then the password simply isn't remembered.
+//   Windows  DPAPI
+//   macOS    not implemented (Keychain is the plan; see docs/PORTING.md)
+//   Linux    not implemented (libsecret is the plan; see docs/PORTING.md)
+bool CanProtectStrings();
+std::string ProtectString(const std::string& plain);
 std::string UnprotectString(const std::string& b64);
 
+std::string Base64Encode(const uint8_t* data, size_t len);
+std::string Base64Decode(const std::string& b64);  // "" on malformed input
+
 std::string UrlEncode(const std::string& s);
+
+// Short platform name for logs and the UI: "windows", "macos" or "linux".
+const char* PlatformName();
 
 // Exponential moving average helper.
 struct Ema {

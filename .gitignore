@@ -17,3 +17,6 @@ settings.json
 # .NET build output (Avalonia UI)
 /ui/**/bin/
 /ui/**/obj/
+
+# macOS
+.DS_Store

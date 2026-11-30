@@ -1,74 +1,45 @@
+// Portable helpers (see common.h). OS-specific parts: src/platform/platform_win32.cpp, platform_posix.cpp.
 #include "common.h"
 
-#include <windows.h>
-#include <wincrypt.h>
-#include <shlobj.h>
+#include <cctype>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
-#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 double NowSec() {
-  static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
-  LARGE_INTEGER c;
-  QueryPerformanceCounter(&c);
-  return double(c.QuadPart) / double(freq.QuadPart);
+  // QueryPerformanceCounter on Windows, CLOCK_MONOTONIC elsewhere. Counted from the clock's epoch (boot), not from
+  // the first call: callers use 0 to mean "never".
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-std::wstring Widen(const std::string& s) {
-  if (s.empty()) return {};
-  int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-  std::wstring w(n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
-  return w;
+std::string PathUtf8(const std::filesystem::path& p) {
+  std::u8string s = p.u8string();
+  return std::string(s.begin(), s.end());
 }
 
-std::string Narrow(const std::wstring& w) {
-  if (w.empty()) return {};
-  int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-  std::string s(n, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), n, nullptr, nullptr);
-  return s;
-}
-
-std::wstring AppDataDir() {
-  static std::wstring dir = [] {
-    PWSTR p = nullptr;
-    std::wstring d;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &p))) {
-      std::wstring base = p;
-      CoTaskMemFree(p);
-      d = base + L"\\VidBox";
-      CreateDirectoryW(d.c_str(), nullptr);
-      // The app used to be called KVMBox: carry its settings (pinned certificate, saved password) over once.
-      // Copied rather than moved, so it works even while an old KVMBox.exe is still running.
-      std::wstring oldSettings = base + L"\\KVMBox\\settings.json";
-      std::wstring newSettings = d + L"\\settings.json";
-      if (GetFileAttributesW(newSettings.c_str()) == INVALID_FILE_ATTRIBUTES &&
-          GetFileAttributesW(oldSettings.c_str()) != INVALID_FILE_ATTRIBUTES)
-        CopyFileW(oldSettings.c_str(), newSettings.c_str(), TRUE);
-    } else {
-      d = L".\\VidBox";
-    }
-    CreateDirectoryW(d.c_str(), nullptr);
-    return d;
-  }();
-  return dir;
-}
-
-std::wstring ExeDir() {
-  wchar_t buf[MAX_PATH];
-  DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-  std::wstring p(buf, n);
-  size_t slash = p.find_last_of(L"\\/");
-  return slash == std::wstring::npos ? L"." : p.substr(0, slash);
+const char* PlatformName() {
+#if defined(_WIN32)
+  return "windows";
+#elif defined(__APPLE__)
+  return "macos";
+#else
+  return "linux";
+#endif
 }
 
 void LogF(const char* fmt, ...) {
   static std::mutex mu;
   static FILE* f = [] {
-    FILE* fp = _wfopen((AppDataDir() + L"\\vidbox.log").c_str(), L"w");
-    return fp;
+#ifdef _WIN32
+    return _wfopen((AppDataDir() / L"vidbox.log").c_str(), L"w");
+#else
+    return std::fopen((AppDataDir() / "vidbox.log").c_str(), "w");
+#endif
   }();
   char msg[2048];
   va_list ap;
@@ -78,53 +49,59 @@ void LogF(const char* fmt, ...) {
   char line[2200];
   snprintf(line, sizeof(line), "[%10.3f] %s\n", NowSec(), msg);
   std::lock_guard<std::mutex> lk(mu);
+#ifdef _WIN32
   OutputDebugStringA(line);
+#endif
   if (f) { fputs(line, f); fflush(f); }
 }
 
-static std::string B64Encode(const BYTE* data, DWORD len) {
-  DWORD n = 0;
-  CryptBinaryToStringA(data, len, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &n);
-  std::string s(n, '\0');
-  CryptBinaryToStringA(data, len, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, s.data(), &n);
-  s.resize(n);
-  return s;
+std::string Base64Encode(const uint8_t* data, size_t len) {
+  static const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve((len + 2) / 3 * 4);
+  for (size_t i = 0; i < len; i += 3) {
+    uint32_t v = uint32_t(data[i]) << 16;
+    if (i + 1 < len) v |= uint32_t(data[i + 1]) << 8;
+    if (i + 2 < len) v |= uint32_t(data[i + 2]);
+    out += tbl[(v >> 18) & 63];
+    out += tbl[(v >> 12) & 63];
+    out += i + 1 < len ? tbl[(v >> 6) & 63] : '=';
+    out += i + 2 < len ? tbl[v & 63] : '=';
+  }
+  return out;
 }
 
-static std::vector<BYTE> B64Decode(const std::string& s) {
-  DWORD n = 0;
-  if (!CryptStringToBinaryA(s.c_str(), DWORD(s.size()), CRYPT_STRING_BASE64, nullptr, &n, nullptr, nullptr)) return {};
-  std::vector<BYTE> v(n);
-  CryptStringToBinaryA(s.c_str(), DWORD(s.size()), CRYPT_STRING_BASE64, v.data(), &n, nullptr, nullptr);
-  v.resize(n);
-  return v;
-}
-
-std::string ProtectString(const std::string& plain) {
-  DATA_BLOB in{DWORD(plain.size()), (BYTE*)plain.data()}, out{};
-  if (!CryptProtectData(&in, L"VidBox", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
-  std::string r = B64Encode(out.pbData, out.cbData);
-  LocalFree(out.pbData);
-  return r;
-}
-
-std::string UnprotectString(const std::string& b64) {
-  if (b64.empty()) return {};
-  std::vector<BYTE> raw = B64Decode(b64);
-  if (raw.empty()) return {};
-  DATA_BLOB in{DWORD(raw.size()), raw.data()}, out{};
-  if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
-  std::string r((char*)out.pbData, out.cbData);
-  SecureZeroMemory(out.pbData, out.cbData);
-  LocalFree(out.pbData);
-  return r;
+std::string Base64Decode(const std::string& s) {
+  auto val = [](char c) -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+  };
+  std::string out;
+  uint32_t acc = 0;
+  int bits = 0;
+  for (char c : s) {
+    if (c == '=' || c == '\r' || c == '\n' || c == ' ') continue;
+    int v = val(c);
+    if (v < 0) return {};
+    acc = (acc << 6) | uint32_t(v);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out += char((acc >> bits) & 0xFF);
+    }
+  }
+  return out;
 }
 
 std::string UrlEncode(const std::string& s) {
   static const char* hex = "0123456789ABCDEF";
   std::string r;
   for (unsigned char c : s) {
-    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') r += char(c);
+    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') r += char(c);
     else { r += '%'; r += hex[c >> 4]; r += hex[c & 15]; }
   }
   return r;
