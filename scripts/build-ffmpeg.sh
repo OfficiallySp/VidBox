@@ -49,7 +49,7 @@ if [ "$OS" = linux ]; then
   git clone --quiet --depth 1 --branch "$NVCODEC_TAG" https://github.com/FFmpeg/nv-codec-headers.git "$WORK/nvh"
   make -C "$WORK/nvh" install PREFIX="$WORK/nvh-install" >/dev/null
   export PKG_CONFIG_PATH="$WORK/nvh-install/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-  FLAGS+=(--enable-ffnvcodec --enable-cuda --enable-nvdec --enable-hwaccel=h264_nvdec --enable-libdl)
+  FLAGS+=(--enable-ffnvcodec --enable-cuda --enable-nvdec --enable-hwaccel=h264_nvdec)
 else
   FLAGS+=(--enable-videotoolbox --enable-hwaccel=h264_videotoolbox --install-name-dir=@rpath)
   FLAGS+=(--extra-cflags=-mmacosx-version-min=13.0 --extra-ldflags=-mmacosx-version-min=13.0)

@@ -119,7 +119,8 @@ if [ -f "$BUILD_DIR/CMakeCache.txt" ]; then
   fi
 fi
 cmake "${CMAKE_ARGS[@]}"
-cmake --build "$BUILD_DIR" --parallel
+# Ninja: keep going after an error, so one build shows every compile error.
+if [ "$GENERATOR" = Ninja ]; then cmake --build "$BUILD_DIR" --parallel -- -k 0; else cmake --build "$BUILD_DIR" --parallel; fi
 
 # --- The app, published next to the engine library (and FFmpeg) ---
 # Release builds are self-contained (users need no .NET install); a stale folder is cleared first.
