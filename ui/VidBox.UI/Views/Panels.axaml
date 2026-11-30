@@ -1,0 +1,353 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:VidBox.UI.ViewModels"
+             xmlns:views="using:VidBox.UI.Views"
+             x:Class="VidBox.UI.Views.Panels"
+             x:DataType="vm:MainViewModel">
+  <!--
+    The sidebar views. Only the active view is visible; each is a stack of collapsible sections (VS Code: a view's
+    sections), with a setting's name above its control and its description below.
+  -->
+  <UserControl.Styles>
+    <Style Selector="Expander">
+      <Setter Property="Theme" Value="{StaticResource VbSection}" />
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="ComboBox">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Slider">
+      <Setter Property="Margin" Value="0,-6,0,0" />
+    </Style>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="Margin" Value="0,4,0,0" />
+    </Style>
+  </UserControl.Styles>
+
+  <Panel>
+    <!-- ============================================================ VIDEO -->
+    <StackPanel IsVisible="{Binding PanelVideo}">
+      <!-- GLKVM stream -->
+      <Expander Header="STREAM" IsVisible="{Binding IsKvmMode}">
+        <StackPanel>
+          <TextBlock Classes="label" Text="Quality" />
+          <ListBox Classes="seg" views:Sel.Index="{Binding QualityIndex}">
+            <ListBoxItem>Auto</ListBoxItem>
+            <ListBoxItem>Low</ListBoxItem>
+            <ListBoxItem>Med</ListBoxItem>
+            <ListBoxItem>High</ListBoxItem>
+            <ListBoxItem>Ultra</ListBoxItem>
+            <ListBoxItem>Lossless</ListBoxItem>
+          </ListBox>
+          <TextBlock Classes="label" Text="Response mode" />
+          <ListBox Classes="seg" views:Sel.Index="{Binding ResponseIndex}">
+            <ListBoxItem>Fast response</ListBoxItem>
+            <ListBoxItem>Smooth display</ListBoxItem>
+          </ListBox>
+          <TextBlock Classes="label" Text="Encoder mode" />
+          <ListBox Classes="seg" views:Sel.Index="{Binding EncoderIndex}">
+            <ListBoxItem>Smart</ListBoxItem>
+            <ListBoxItem>Normal</ListBoxItem>
+          </ListBox>
+          <TextBlock Classes="hint" Text="{Binding CurrentBitrate}" />
+          <Button Classes="wide" Margin="0,12,0,0" Content="Reconnect video stream" Command="{Binding RequestKeyframeCommand}" />
+        </StackPanel>
+      </Expander>
+      <Expander Header="CUSTOM BITRATE" IsExpanded="False" IsVisible="{Binding IsKvmMode}">
+        <StackPanel>
+          <TextBlock Classes="label" Text="{Binding CustomBitrate, StringFormat='H.264 bitrate: {0} kbps'}" />
+          <Slider Minimum="500" Maximum="20000" TickFrequency="100" IsSnapToTickEnabled="True" Value="{Binding CustomBitrate}" />
+          <TextBlock Classes="label" Text="{Binding CustomGop, StringFormat='H.264 GOP: {0}'}" />
+          <Slider Minimum="15" Maximum="120" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding CustomGop}" />
+          <Button Classes="wide" Margin="0,6,0,0" Content="Apply" Command="{Binding ApplyBitrateCommand}" />
+        </StackPanel>
+      </Expander>
+
+      <!-- capture card -->
+      <Expander Header="SOURCE" IsVisible="{Binding IsCaptureMode}">
+        <StackPanel>
+          <TextBlock Classes="label" Text="Device" />
+          <TextBlock Text="{Binding CaptureDeviceName}" TextWrapping="Wrap" />
+          <TextBlock Classes="label" Text="Capture format" />
+          <ComboBox ItemsSource="{Binding CaptureFormatLabels}" views:Sel.Index="{Binding CaptureFormatIndex}"
+                    IsEnabled="{Binding CaptureFormatsAvailable}" MaxDropDownHeight="420" />
+          <TextBlock Classes="hint" Text="{Binding CaptureReceiving}" />
+          <TextBlock Classes="hint" IsVisible="{Binding CaptureIsMjpeg}"
+                     Text="MJPEG is compressed by the card and decoded on the CPU. Use YUY2/NV12 if your card offers it at the same resolution and frame rate." />
+          <Button Classes="wide" Margin="0,12,0,0" Content="Restart capture" Command="{Binding StartCaptureCommand}" />
+        </StackPanel>
+      </Expander>
+      <Expander Header="COLOUR" IsVisible="{Binding IsCaptureMode}">
+        <StackPanel>
+          <TextBlock Classes="label" Text="Colour range" />
+          <ListBox Classes="seg" views:Sel.Index="{Binding ColorRangeIndex}">
+            <ListBoxItem>Auto</ListBoxItem>
+            <ListBoxItem>Limited</ListBoxItem>
+            <ListBoxItem>Full</ListBoxItem>
+          </ListBox>
+          <TextBlock Classes="hint"
+                     Text="If blacks look grey or the picture looks washed out, try Full. If shadows are crushed, try Limited." />
+        </StackPanel>
+      </Expander>
+
+      <Expander Header="DISPLAY">
+        <StackPanel>
+          <TextBlock Classes="label" Text="Layout" />
+          <ListBox Classes="seg" views:Sel.Index="{Binding LayoutIndex}">
+            <ListBoxItem>Fit</ListBoxItem>
+            <ListBoxItem>Stretch</ListBoxItem>
+            <ListBoxItem>Original</ListBoxItem>
+          </ListBox>
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+
+    <!-- ============================================================ AUDIO -->
+    <StackPanel IsVisible="{Binding PanelAudio}">
+      <Expander Header="OUTPUT">
+        <StackPanel>
+          <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding AudioEnabled}" Content="{Binding AudioToggleLabel}" />
+          <StackPanel IsEnabled="{Binding AudioEnabled}">
+            <TextBlock Classes="label" Text="Volume" />
+            <Grid ColumnDefinitions="*,8,Auto">
+              <Slider Minimum="0" Maximum="100" Value="{Binding AudioVolume}" VerticalAlignment="Center" Margin="0" />
+              <ToggleButton Grid.Column="2" Classes="tool" Content="{Binding AudioIcon}" IsChecked="{Binding AudioMuted}"
+                            ToolTip.Tip="Mute" AutomationProperties.Name="Mute" />
+            </Grid>
+            <ProgressBar Minimum="0" Maximum="1" Value="{Binding AudioLevel}" Height="4" MinHeight="4" Margin="0,4,0,0" />
+          </StackPanel>
+          <TextBlock Margin="0,12,0,0" Text="{Binding AudioStatus}" TextWrapping="Wrap"
+                     Classes.success="{Binding AudioStatusOk}" Classes.warning="{Binding AudioStatusWarn}" />
+          <TextBlock Classes="hint" Text="{Binding AudioStatusDetail}"
+                     IsVisible="{Binding AudioStatusDetail, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        </StackPanel>
+      </Expander>
+      <Expander Header="INPUT" IsVisible="{Binding IsCaptureMode}" IsEnabled="{Binding AudioEnabled}">
+        <StackPanel>
+          <TextBlock Classes="label" Text="Audio input" />
+          <Grid ColumnDefinitions="*,6,Auto">
+            <ComboBox ItemsSource="{Binding AudioInputLabels}" views:Sel.Index="{Binding AudioInputIndex}" />
+            <Button Grid.Column="2" Content="Refresh" Command="{Binding RefreshAudioCommand}" />
+          </Grid>
+          <TextBlock Classes="hint" Text="Automatic picks the input that belongs to the capture card." />
+        </StackPanel>
+      </Expander>
+      <Expander Header="SYNC" IsEnabled="{Binding AudioEnabled}">
+        <StackPanel>
+          <CheckBox Margin="0,6,0,0" IsChecked="{Binding AudioSync}" Content="Delay audio to match frame generation" />
+          <TextBlock Classes="label" Text="{Binding AudioOffsetMs, StringFormat='Extra audio delay: {0:0} ms'}" />
+          <Slider Minimum="0" Maximum="300" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding AudioOffsetMs}" />
+          <TextBlock Classes="hint" Text="If the sound comes before the picture, raise the extra delay." />
+        </StackPanel>
+      </Expander>
+      <Expander Header="TROUBLESHOOTING" IsVisible="{Binding AudioSilentWarning}">
+        <StackPanel Spacing="6">
+          <TextBlock Classes="warning" Margin="0,6,0,0" Text="The capture card is sending complete silence." />
+          <TextBlock Classes="hint" IsVisible="{Binding AudioSilentNoSignal}"
+                     Text="There's no HDMI signal either. Check the console and the HDMI cable." />
+          <TextBlock Classes="hint"
+                     Text="If a TV or monitor is plugged into the card's HDMI out (passthrough), unplug it: with a screen attached, some cards (the Razer Ripsaw HD among them) pass the sound to the screen but send silence to the PC." />
+          <TextBlock Classes="hint"
+                     Text="Otherwise check, in order: 1) Xbox: Settings > General > Volume &amp; audio output > HDMI audio: &quot;Stereo uncompressed&quot;, and &quot;Allow bitstream passthrough&quot; off. 2) A headset on the controller or a wireless headset isn't taking all the game audio. 3) Unplug and replug the HDMI cable from the console to the card, so the console renegotiates its audio format." />
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+
+    <!-- ============================================================ FRAME GENERATION -->
+    <StackPanel IsVisible="{Binding PanelFrameGen}">
+      <Expander Header="NVIDIA VIDEO FRAME GENERATION">
+        <StackPanel>
+          <TextBlock Classes="warning" Margin="0,6,0,0" IsVisible="{Binding !VfxAvailable}"
+                     Text="NVIDIA Video Effects SDK not found. Frame generation needs the SDK with the nvvfxvideoframegeneration feature installed." />
+          <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding FgEnabled}" IsEnabled="{Binding VfxAvailable}"
+                        Content="Generate frames" />
+          <TextBlock Classes="hint"
+                     Text="Generates new frames between the console's real ones on your RTX GPU. A 30 fps game is shown at your monitor's refresh rate." />
+          <TextBlock Classes="label" Text="Output frame rate" />
+          <ComboBox ItemsSource="{Binding FgTargetLabels}" views:Sel.Index="{Binding FgTargetIndex}" />
+          <StackPanel IsVisible="{Binding FgCustom}">
+            <TextBlock Classes="label" Text="{Binding FgCustomFps, StringFormat='Custom rate: {0:0} fps'}" />
+            <Slider Minimum="30" Maximum="360" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FgCustomFps}" />
+          </StackPanel>
+          <TextBlock Classes="label" Text="Quality" />
+          <ListBox Classes="seg" views:Sel.Index="{Binding FgQualityIndex}">
+            <ListBoxItem>Performance</ListBoxItem>
+            <ListBoxItem>Balanced</ListBoxItem>
+            <ListBoxItem>Quality</ListBoxItem>
+          </ListBox>
+        </StackPanel>
+      </Expander>
+      <Expander Header="STATUS">
+        <StackPanel Spacing="4" Margin="0,6,0,0">
+          <TextBlock Text="{Binding FgState}" TextWrapping="Wrap" IsVisible="{Binding FgEnabled}"
+                     Classes.success="{Binding FgStateOk}" Classes.error="{Binding FgStateError}"
+                     Classes.warning="{Binding FgStateWarn}" />
+          <TextBlock Text="{Binding FgRates}" />
+          <StackPanel IsVisible="{Binding FgEnabled}" Spacing="4">
+            <TextBlock Text="{Binding FgTimings}" />
+            <TextBlock Classes="dim" Text="{Binding FgLateFrames}"
+                       IsVisible="{Binding FgLateFrames, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <TextBlock Classes="warning" Text="{Binding FgTooSlowText}" IsVisible="{Binding FgTooSlow}" />
+          </StackPanel>
+        </StackPanel>
+      </Expander>
+      <Expander Header="ADVANCED" IsExpanded="False">
+        <StackPanel>
+          <TextBlock Classes="label" Text="{Binding FgBufferMs, StringFormat='Jitter buffer: {0:0} ms'}" />
+          <Slider Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FgBufferMs}" />
+          <CheckBox IsChecked="{Binding FgAdaptiveBuffer}" Content="Grow the buffer automatically on late frames" />
+          <CheckBox IsChecked="{Binding DupDetection}" Content="Detect repeated frames (30 fps games on a 60 Hz signal)" />
+          <StackPanel IsEnabled="{Binding DupDetection}">
+            <TextBlock Classes="label" Text="{Binding DupThreshold, StringFormat='Repeat threshold: {0:0.00}'}" />
+            <Slider Minimum="0.1" Maximum="4" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="{Binding DupThreshold}" />
+            <TextBlock Classes="hint" Text="{Binding LastDiff}" />
+          </StackPanel>
+          <TextBlock Classes="label" Text="{Binding FgMaxGapMs, StringFormat='Don\'t interpolate gaps over: {0:0} ms'}" />
+          <Slider Minimum="40" Maximum="250" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding FgMaxGapMs}" />
+          <TextBlock Classes="hint"
+                     Text="If menus or static scenes shimmer, raise the repeat threshold. If you see occasional stutter, raise the jitter buffer." />
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+
+    <!-- ============================================================ SUPER RESOLUTION -->
+    <StackPanel IsVisible="{Binding PanelSuperRes}">
+      <Expander Header="NVIDIA VIDEO SUPER RESOLUTION">
+        <StackPanel>
+          <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding SrEnabled}" IsEnabled="{Binding VfxAvailable}"
+                        Content="Upscale" />
+          <TextBlock Classes="hint" Text="{Binding SrHint}" />
+          <TextBlock Classes="label" Text="Output resolution" />
+          <ListBox Classes="seg" views:Sel.Index="{Binding SrTargetIndex}">
+            <ListBoxItem>1440p</ListBoxItem>
+            <ListBoxItem>4K</ListBoxItem>
+          </ListBox>
+          <TextBlock Classes="label" Text="Mode" />
+          <ComboBox ItemsSource="{Binding VsrModes}" views:Sel.Index="{Binding SrModeIndex}" />
+          <TextBlock Classes="hint" Text="{Binding SrModeHint}" />
+        </StackPanel>
+      </Expander>
+      <Expander Header="STATUS">
+        <StackPanel Spacing="4" Margin="0,6,0,0">
+          <TextBlock Text="{Binding SrState}" IsVisible="{Binding SrEnabled}"
+                     Classes.success="{Binding SrStateOk}" Classes.warning="{Binding !SrStateOk}" />
+          <TextBlock Text="{Binding SrSizes}" />
+          <TextBlock Text="{Binding SrTime}" IsVisible="{Binding SrEnabled}" />
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+
+    <!-- ============================================================ INPUT (GLKVM) -->
+    <StackPanel IsVisible="{Binding PanelInput}">
+      <Expander Header="KEYBOARD">
+        <StackPanel>
+          <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding KeyboardEnabled}" Content="Send keyboard to the console" />
+          <TextBlock Classes="hint" Text="Click the video to give it the keyboard. Ctrl+Alt releases a captured mouse." />
+          <TextBlock Classes="label" Text="Shortcuts" />
+          <UniformGrid Columns="2">
+            <UniformGrid.Styles>
+              <Style Selector="Button">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="Margin" Value="0,0,4,4" />
+              </Style>
+            </UniformGrid.Styles>
+            <Button Content="Xbox / Win" Command="{Binding SendKeysCommand}" CommandParameter="MetaLeft" />
+            <Button Content="Esc" Command="{Binding SendKeysCommand}" CommandParameter="Escape" />
+            <Button Content="Ctrl+Alt+Del" Command="{Binding SendKeysCommand}" CommandParameter="ControlLeft+AltLeft+Delete" />
+            <Button Content="Alt+Tab" Command="{Binding SendKeysCommand}" CommandParameter="AltLeft+Tab" />
+            <Button Content="Alt+F4" Command="{Binding SendKeysCommand}" CommandParameter="AltLeft+F4" />
+            <Button Content="Print Screen" Command="{Binding SendKeysCommand}" CommandParameter="PrintScreen" />
+          </UniformGrid>
+          <TextBlock Classes="hint" Text="Caps Lock is on" IsVisible="{Binding CapsLock}" />
+        </StackPanel>
+      </Expander>
+      <Expander Header="PASTE TEXT" IsExpanded="False">
+        <StackPanel>
+          <TextBox Margin="0,6,0,0" Text="{Binding PasteText}" AcceptsReturn="True" TextWrapping="Wrap" Height="90" />
+          <Button Classes="wide" Margin="0,8,0,0" Content="Type it on the console" Command="{Binding PasteCommand}" />
+        </StackPanel>
+      </Expander>
+      <Expander Header="MOUSE">
+        <StackPanel>
+          <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding MouseEnabled}" Content="Send mouse to the console" />
+          <TextBlock Classes="label" Text="Mouse mode" />
+          <ListBox Classes="seg" views:Sel.Index="{Binding MouseModeIndex}" IsEnabled="{Binding HasRelativeMouse}">
+            <ListBoxItem>Absolute</ListBoxItem>
+            <ListBoxItem>Relative</ListBoxItem>
+          </ListBox>
+          <TextBlock Classes="hint" Text="{Binding MouseModeHint}" />
+          <CheckBox Margin="0,8,0,0" IsChecked="{Binding ShowCursor}" Content="Show local cursor over the video" />
+          <TextBlock Classes="label" Text="{Binding RelativeSense, StringFormat='Relative sensitivity: {0:0}'}" />
+          <Slider Minimum="1" Maximum="40" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding RelativeSense}" />
+          <TextBlock Classes="label" Text="{Binding ScrollRate, StringFormat='Scroll rate: {0:0}'}" />
+          <Slider Minimum="1" Maximum="20" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding ScrollRate}" />
+          <CheckBox IsChecked="{Binding ReverseScroll}" Content="Reverse scrolling" />
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+
+    <!-- ============================================================ POWER (GLKVM ATX) -->
+    <StackPanel IsVisible="{Binding PanelPower}">
+      <Expander Header="CONSOLE POWER">
+        <StackPanel Spacing="6">
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,4">
+            <Rectangle Classes="dot" Fill="{StaticResource VbSuccess}" IsVisible="{Binding PowerLed}" />
+            <Rectangle Classes="dot" Fill="{StaticResource VbTextDim}" IsVisible="{Binding !PowerLed}" />
+            <TextBlock Text="{Binding PowerText}" />
+            <Rectangle Classes="dot" Margin="16,0,0,0" Fill="{StaticResource VbWarning}" IsVisible="{Binding HddLed}" />
+            <Rectangle Classes="dot" Margin="16,0,0,0" Fill="{StaticResource VbTextDim}" IsVisible="{Binding !HddLed}" />
+            <TextBlock Text="Activity" />
+          </StackPanel>
+          <Button Classes="wide" Content="Power" Command="{Binding AskAtxCommand}" CommandParameter="power" />
+          <Button Classes="wide" Content="Force off (long press)" Command="{Binding AskAtxCommand}" CommandParameter="power_long" />
+          <Button Classes="wide" Content="Reset" Command="{Binding AskAtxCommand}" CommandParameter="reset" />
+          <Border Classes="card" Background="{StaticResource VbPanel2}" Padding="12" IsVisible="{Binding HasPendingAtx}">
+            <StackPanel Spacing="10">
+              <TextBlock Text="{Binding PendingAtxText}" FontWeight="SemiBold" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Classes="accent" Content="Confirm" Command="{Binding ConfirmAtxCommand}" />
+                <Button Content="Cancel" Command="{Binding CancelAtxCommand}" />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+
+    <!-- ============================================================ SETTINGS -->
+    <StackPanel IsVisible="{Binding PanelSettings}">
+      <Expander Header="DISPLAY">
+        <StackPanel>
+          <CheckBox Margin="0,6,0,0" IsChecked="{Binding ShowStatusBarSetting}" Content="Show status bar" />
+          <CheckBox IsChecked="{Binding Vsync}" Content="VSync (when frame generation is off)" />
+          <TextBlock Classes="hint" Text="Tearing isn't supported on this display path" IsVisible="{Binding TearingUnsupported}" />
+          <Button Classes="wide" Margin="0,8,0,0" Content="Full screen (F11)" Command="{Binding ToggleFullscreenCommand}" />
+        </StackPanel>
+      </Expander>
+      <Expander Header="{Binding ConnectionSection}">
+        <StackPanel>
+          <TextBlock Margin="0,6,0,0" Text="{Binding ConnectionText}" TextWrapping="Wrap" />
+          <CheckBox IsVisible="{Binding IsCaptureMode}" IsChecked="{Binding CaptureAutoStart}" Content="Start automatically on launch" />
+          <StackPanel IsVisible="{Binding IsKvmMode}" Spacing="6">
+            <CheckBox IsChecked="{Binding AutoConnect}" Content="Connect automatically on launch" />
+            <Button Classes="wide" Content="Forget saved password" IsVisible="{Binding PasswordSaved}"
+                    Command="{Binding ForgetPasswordCommand}" />
+            <TextBlock Classes="hint" Text="{Binding CertText}" IsVisible="{Binding CertPinned}" />
+          </StackPanel>
+          <Button Classes="wide danger" Margin="0,10,0,0" Content="{Binding LogoutText}" Command="{Binding LogoutCommand}" />
+        </StackPanel>
+      </Expander>
+      <Expander Header="ABOUT">
+        <StackPanel Spacing="2" Margin="0,6,0,0">
+          <TextBlock Classes="hint" Text="{Binding GpuText}" />
+          <TextBlock Classes="hint" Text="{Binding DecoderText}" />
+          <TextBlock Classes="hint" Text="{Binding VfxText}" />
+          <TextBlock Classes="hint" Margin="0,8,0,0" Text="Ctrl+B sidebar · Ctrl+J performance · F11 full screen" />
+        </StackPanel>
+      </Expander>
+    </StackPanel>
+  </Panel>
+</UserControl>

@@ -32,6 +32,11 @@ bool Settings::Load() {
   if (!f) return false;
   json j;
   try { f >> j; } catch (...) { return false; }
+  FromJson(j);
+  return true;
+}
+
+void Settings::FromJson(const json& j) {
   GetEnum(j, "mode", mode);
   Get(j, "captureLink", captureLink);
   Get(j, "captureName", captureName);
@@ -80,11 +85,10 @@ bool Settings::Load() {
   Get(j, "reverseScroll", reverseScroll);
   Get(j, "relativeSense", relativeSense);
   Get(j, "showCursor", showCursor);
-  return true;
 }
 
-bool Settings::Save() const {
-  json j = {
+json Settings::ToJson() const {
+  return {
     {"mode", int(mode)},
     {"captureLink", captureLink}, {"captureName", captureName}, {"captureSubtype", captureSubtype},
     {"captureW", captureW}, {"captureH", captureH}, {"captureFpsNum", captureFpsNum},
@@ -106,6 +110,10 @@ bool Settings::Save() const {
     {"scrollRate", scrollRate}, {"reverseScroll", reverseScroll},
     {"relativeSense", relativeSense}, {"showCursor", showCursor},
   };
+}
+
+bool Settings::Save() const {
+  json j = ToJson();
   std::wstring path = AppDataDir() + L"\\settings.json";
   std::wstring tmp = path + L".tmp";
   {

@@ -1,6 +1,10 @@
 #include "renderer.h"
 #include "common.h"
 
+#include <d3dcompiler.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <cuda_d3d11_interop.h>
 #include <cuda_runtime.h>
 
@@ -76,6 +80,9 @@ bool Renderer::Init(HWND hwnd, std::string* err) {
 }
 
 void Renderer::Shutdown() {
+  SafeRelease(blitCb_);
+  SafeRelease(blitPs_);
+  SafeRelease(blitVs_);
   if (videoRes_) { cudaGraphicsUnregisterResource(videoRes_); videoRes_ = nullptr; }
   SafeRelease(videoSrv_);
   SafeRelease(videoTex_);
@@ -119,10 +126,10 @@ void Renderer::BeginFrame(float r, float g, float b) {
   context_->ClearRenderTargetView(rtv_, c);
 }
 
-void Renderer::Present(bool vsync) {
+HRESULT Renderer::Present(bool vsync) {
   UINT flags = 0;
   if (!vsync && tearing_) flags |= DXGI_PRESENT_ALLOW_TEARING;
-  swap_->Present(vsync ? 1 : 0, flags);
+  return swap_->Present(vsync ? 1 : 0, flags);
 }
 
 bool Renderer::EnsureVideoTexture(int w, int h) {
@@ -178,4 +185,108 @@ double Renderer::RefreshRate() {
     }
   }
   return refreshHz_;
+}
+
+// One triangle covering the viewport; the viewport is the video rectangle.
+// Scaling is a Catmull-Rom (bicubic) filter. When shrinking, the filter is widened by the shrink factor so every
+// source pixel contributes (plain bilinear skips pixels and makes text jagged); at 1:1 it returns the exact pixels;
+// when enlarging it stays sharper than bilinear.
+static const char kBlitHlsl[] = R"(
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+V vs(uint id : SV_VertexID) {
+  V o;
+  o.uv = float2((id << 1) & 2, id & 2);
+  o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+  return o;
+}
+Texture2D tex : register(t0);
+cbuffer Scale : register(b0) {
+  float2 srcSize;  // video texture size
+  float2 k;        // min(1, output / source) per axis: the filter's width is 2 / k source pixels each side
+};
+float CatmullRom(float x) {
+  x = abs(x);
+  if (x < 1) return (1.5 * x - 2.5) * x * x + 1;
+  if (x < 2) return ((-0.5 * x + 2.5) * x - 4) * x + 2;
+  return 0;
+}
+float4 ps(V i) : SV_Target {
+  float2 p = i.uv * srcSize - 0.5;  // position in source pixels (pixel centres on integers)
+  float2 r = 2 / k;
+  int2 lo = int2(floor(p - r)) + 1, hi = int2(ceil(p + r)) - 1;
+  int2 last = int2(srcSize) - 1;
+  float3 acc = 0;
+  float wsum = 0;
+  [loop] for (int y = lo.y; y <= hi.y; ++y) {
+    float wy = CatmullRom((y - p.y) * k.y);
+    if (wy == 0) continue;
+    int sy = clamp(y, 0, last.y);
+    [loop] for (int x = lo.x; x <= hi.x; ++x) {
+      float w = CatmullRom((x - p.x) * k.x) * wy;
+      acc += tex.Load(int3(clamp(x, 0, last.x), sy, 0)).rgb * w;
+      wsum += w;
+    }
+  }
+  return float4(saturate(acc / wsum), 1);
+}
+)";
+
+bool Renderer::EnsureBlit() {
+  if (blitVs_ && blitPs_ && blitCb_) return true;
+  if (blitFailed_) return false;
+  blitFailed_ = true;  // cleared on success
+  ID3DBlob *vsb = nullptr, *psb = nullptr, *errb = nullptr;
+  auto compile = [&](const char* entry, const char* target, ID3DBlob** out) {
+    HRESULT hr = D3DCompile(kBlitHlsl, sizeof(kBlitHlsl) - 1, "blit", nullptr, nullptr, entry, target,
+                            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, &errb);
+    if (FAILED(hr)) {
+      LogF("renderer: blit %s compile failed: %s", entry, errb ? (const char*)errb->GetBufferPointer() : "?");
+      SafeRelease(errb);
+      return false;
+    }
+    return true;
+  };
+  bool ok = compile("vs", "vs_5_0", &vsb) && compile("ps", "ps_5_0", &psb);
+  if (ok) ok = SUCCEEDED(device_->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &blitVs_)) &&
+               SUCCEEDED(device_->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &blitPs_));
+  SafeRelease(vsb);
+  SafeRelease(psb);
+  if (ok) {
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    ok = SUCCEEDED(device_->CreateBuffer(&bd, nullptr, &blitCb_));
+  }
+  if (!ok) return false;
+  blitFailed_ = false;
+  return true;
+}
+
+void Renderer::DrawVideo(float x0, float y0, float x1, float y1) {
+  // Whole pixels, so a 1:1 video lands exactly on the screen's pixels instead of half a pixel off (blurred).
+  x0 = std::round(x0); y0 = std::round(y0); x1 = std::round(x1); y1 = std::round(y1);
+  if (!hasVideo_ || !videoSrv_ || x1 <= x0 || y1 <= y0 || videoW_ <= 0 || videoH_ <= 0 || !EnsureBlit()) return;
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(context_->Map(blitCb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+  // Shrinking by more than 8x would need a huge filter; past that it just skips pixels.
+  float cb[4] = {float(videoW_), float(videoH_), std::clamp((x1 - x0) / videoW_, 0.125f, 1.0f),
+                 std::clamp((y1 - y0) / videoH_, 0.125f, 1.0f)};
+  memcpy(m.pData, cb, sizeof(cb));
+  context_->Unmap(blitCb_, 0);
+  D3D11_VIEWPORT vp = {x0, y0, x1 - x0, y1 - y0, 0.0f, 1.0f};
+  context_->RSSetViewports(1, &vp);
+  context_->RSSetState(nullptr);
+  context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  context_->OMSetDepthStencilState(nullptr, 0);
+  context_->IASetInputLayout(nullptr);
+  context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context_->VSSetShader(blitVs_, nullptr, 0);
+  context_->PSSetShader(blitPs_, nullptr, 0);
+  context_->PSSetShaderResources(0, 1, &videoSrv_);
+  context_->PSSetConstantBuffers(0, 1, &blitCb_);
+  context_->Draw(3, 0);
+  ID3D11ShaderResourceView* none = nullptr;
+  context_->PSSetShaderResources(0, 1, &none);  // the texture is written by CUDA next frame
 }

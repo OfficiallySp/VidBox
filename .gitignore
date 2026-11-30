@@ -13,3 +13,7 @@
 # Local files that may hold personal data
 *.log
 settings.json
+
+# .NET build output (Avalonia UI)
+/ui/**/bin/
+/ui/**/obj/

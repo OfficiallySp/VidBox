@@ -42,49 +42,46 @@ __device__ __forceinline__ uchar4 YuvToRgba(float y, float u, float v, const Coe
                      (unsigned char)(fminf(fmaxf(b, 0.f), 255.f) + 0.5f), 255);
 }
 
-// Each thread converts a 2x2 block (one chroma sample).
-__global__ void Nv12Kernel(const uint8_t* __restrict__ y, int yPitch, const uint8_t* __restrict__ uv, int uvPitch,
-                           uint8_t* out, size_t outPitch, int w, int h, Coeffs c) {
-  int cx = blockIdx.x * blockDim.x + threadIdx.x;
-  int cy = blockIdx.y * blockDim.y + threadIdx.y;
-  int x = cx * 2, yy = cy * 2;
-  if (x >= w || yy >= h) return;
-  float u = uv[cy * uvPitch + cx * 2];
-  float v = uv[cy * uvPitch + cx * 2 + 1];
-#pragma unroll
-  for (int dy = 0; dy < 2; ++dy) {
-    int row = yy + dy;
-    if (row >= h) break;
-    uchar4* o = reinterpret_cast<uchar4*>(out + row * outPitch);
-#pragma unroll
-    for (int dx = 0; dx < 2; ++dx) {
-      int col = x + dx;
-      if (col >= w) break;
-      o[col] = YuvToRgba(y[row * yPitch + col], u, v, c);
-    }
+// Chroma is interpolated (bilinear) at the standard sample positions instead of being repeated over each 2x2 or
+// 2x1 block: repeating it leaves stair-stepped colour fringes on text and other sharp edges.
+// 4:2:0 (MPEG-2 / H.264 default siting): horizontally on the even luma column, vertically between the two rows.
+// 4:2:2: on the even luma column.
+
+// Two chroma planes (or one interleaved plane: step 2, V at +1) with 2x2 subsampling.
+struct Plane420 {
+  const uint8_t* u; const uint8_t* v; int uPitch, vPitch, step, cw, ch;
+  __device__ __forceinline__ float2 at(int x, int y) const {
+    x = min(max(x, 0), cw - 1);
+    y = min(max(y, 0), ch - 1);
+    return make_float2(u[y * uPitch + x * step], v[y * vPitch + x * step]);
   }
+};
+
+__device__ __forceinline__ float2 Lerp2(float2 a, float2 b, float t) {
+  return make_float2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
 }
 
-__global__ void I420Kernel(const uint8_t* __restrict__ y, int yPitch, const uint8_t* __restrict__ up, int uPitch,
-                           const uint8_t* __restrict__ vp, int vPitch, uint8_t* out, size_t outPitch, int w, int h,
-                           Coeffs c) {
+// Each thread converts a 2x2 block (one chroma sample), interpolating chroma for every pixel.
+__global__ void Yuv420Kernel(const uint8_t* __restrict__ y, int yPitch, Plane420 c4, uint8_t* out, size_t outPitch,
+                             int w, int h, Coeffs c) {
   int cx = blockIdx.x * blockDim.x + threadIdx.x;
   int cy = blockIdx.y * blockDim.y + threadIdx.y;
   int x = cx * 2, yy = cy * 2;
   if (x >= w || yy >= h) return;
-  float u = up[cy * uPitch + cx];
-  float v = vp[cy * vPitch + cx];
+  float2 up = c4.at(cx, cy - 1), upR = c4.at(cx + 1, cy - 1);
+  float2 mid = c4.at(cx, cy), midR = c4.at(cx + 1, cy);
+  float2 dn = c4.at(cx, cy + 1), dnR = c4.at(cx + 1, cy + 1);
+  // Row 2cy sits 1/4 of the way from chroma row cy toward cy-1; row 2cy+1 1/4 toward cy+1.
+  float2 rowL[2] = {Lerp2(mid, up, 0.25f), Lerp2(mid, dn, 0.25f)};
+  float2 rowR[2] = {Lerp2(midR, upR, 0.25f), Lerp2(midR, dnR, 0.25f)};
 #pragma unroll
   for (int dy = 0; dy < 2; ++dy) {
     int row = yy + dy;
     if (row >= h) break;
     uchar4* o = reinterpret_cast<uchar4*>(out + row * outPitch);
-#pragma unroll
-    for (int dx = 0; dx < 2; ++dx) {
-      int col = x + dx;
-      if (col >= w) break;
-      o[col] = YuvToRgba(y[row * yPitch + col], u, v, c);
-    }
+    float2 even = rowL[dy], odd = Lerp2(rowL[dy], rowR[dy], 0.5f);
+    o[x] = YuvToRgba(y[row * yPitch + x], even.x, even.y, c);
+    if (x + 1 < w) o[x + 1] = YuvToRgba(y[row * yPitch + x + 1], odd.x, odd.y, c);
   }
 }
 
@@ -92,16 +89,16 @@ void LaunchNv12ToRgba(const uint8_t* y, int yPitch, const uint8_t* uv, int uvPit
                       cudaStream_t s) {
   dim3 block(16, 16);
   dim3 grid(((out.width + 1) / 2 + 15) / 16, ((out.height + 1) / 2 + 15) / 16);
-  Nv12Kernel<<<grid, block, 0, s>>>(y, yPitch, uv, uvPitch, out.ptr, out.pitch, out.width, out.height,
-                                    MakeCoeffs(cp));
+  Plane420 c4 = {uv, uv + 1, uvPitch, uvPitch, 2, (out.width + 1) / 2, (out.height + 1) / 2};
+  Yuv420Kernel<<<grid, block, 0, s>>>(y, yPitch, c4, out.ptr, out.pitch, out.width, out.height, MakeCoeffs(cp));
 }
 
 void LaunchI420ToRgba(const uint8_t* y, int yPitch, const uint8_t* u, int uPitch, const uint8_t* v, int vPitch,
                       GpuImage& out, ColorParams cp, cudaStream_t s) {
   dim3 block(16, 16);
   dim3 grid(((out.width + 1) / 2 + 15) / 16, ((out.height + 1) / 2 + 15) / 16);
-  I420Kernel<<<grid, block, 0, s>>>(y, yPitch, u, uPitch, v, vPitch, out.ptr, out.pitch, out.width, out.height,
-                                    MakeCoeffs(cp));
+  Plane420 c4 = {u, v, uPitch, vPitch, 1, (out.width + 1) / 2, (out.height + 1) / 2};
+  Yuv420Kernel<<<grid, block, 0, s>>>(y, yPitch, c4, out.ptr, out.pitch, out.width, out.height, MakeCoeffs(cp));
 }
 
 __global__ void I422Kernel(const uint8_t* __restrict__ y, int yPitch, const uint8_t* __restrict__ up, int uPitch,
@@ -111,11 +108,12 @@ __global__ void I422Kernel(const uint8_t* __restrict__ y, int yPitch, const uint
   int row = blockIdx.y * blockDim.y + threadIdx.y;
   int x = cx * 2;
   if (x >= w || row >= h) return;
-  float u = up[row * uPitch + cx];
-  float v = vp[row * vPitch + cx];
+  int nx = min(cx + 1, (w + 1) / 2 - 1);
+  float u = up[row * uPitch + cx], v = vp[row * vPitch + cx];
+  float u1 = 0.5f * (u + up[row * uPitch + nx]), v1 = 0.5f * (v + vp[row * vPitch + nx]);
   uchar4* o = reinterpret_cast<uchar4*>(out + row * outPitch);
   o[x] = YuvToRgba(y[row * yPitch + x], u, v, c);
-  if (x + 1 < w) o[x + 1] = YuvToRgba(y[row * yPitch + x + 1], u, v, c);
+  if (x + 1 < w) o[x + 1] = YuvToRgba(y[row * yPitch + x + 1], u1, v1, c);
 }
 
 // Each thread converts one 4-byte macropixel (two pixels).
@@ -126,10 +124,12 @@ __global__ void Packed422Kernel(const uint8_t* __restrict__ src, int pitch, int 
   int x = cx * 2;
   if (x >= w || row >= h) return;
   const uint8_t* m = src + size_t(row) * pitch + cx * 4;
+  const uint8_t* n = (cx + 1) * 2 < w ? m + 4 : m;  // next macropixel (clamped at the right edge)
   float u = m[uOff], v = m[vOff];
+  float u1 = 0.5f * (u + n[uOff]), v1 = 0.5f * (v + n[vOff]);
   uchar4* o = reinterpret_cast<uchar4*>(out + row * outPitch);
   o[x] = YuvToRgba(m[yOff], u, v, c);
-  if (x + 1 < w) o[x + 1] = YuvToRgba(m[yOff + 2], u, v, c);
+  if (x + 1 < w) o[x + 1] = YuvToRgba(m[yOff + 2], u1, v1, c);
 }
 
 __global__ void BgraKernel(const uint8_t* __restrict__ src, int pitch, bool bottomUp, uint8_t* out, size_t outPitch,

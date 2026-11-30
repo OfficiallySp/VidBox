@@ -8,13 +8,14 @@
 #include "settings.h"
 #include "vfx.h"
 
+#include <functional>
 #include <future>
+#include <initializer_list>
 #include <memory>
 #include <string>
+#include <vector>
 
 enum class Screen { Login, Connecting, Main };
-
-enum class Panel { None, Video, Audio, FrameGen, SuperRes, Keyboard, Mouse, Power, Settings };
 
 struct LoginResult {
   bool ok = false;
@@ -33,6 +34,15 @@ struct PresentStats {
   std::string fgState;      // "", "Preparing...", "Active", "Waiting for video", error text
 };
 
+// What to show in place of the video while there is none (or the source has a problem).
+struct VideoMessage {
+  std::string title;              // empty = nothing to show
+  std::vector<std::string> lines;
+  bool retry = false;             // offer "Try again" / "Choose another device" (capture card errors)
+};
+
+// Everything except the UI, run by VidBoxCore.dll (vidbox_api.cpp) on its engine thread.
+// All members are used on one thread (the thread that owns hwnd and calls Tick).
 struct App {
   HWND hwnd = nullptr;
   Renderer renderer;
@@ -45,7 +55,6 @@ struct App {
   std::string fatalError;
 
   Screen screen = Screen::Login;
-  Panel panel = Panel::None;
 
   // login form
   char host[128] = {};
@@ -92,9 +101,6 @@ struct App {
   PipelineStats stats;
 
   // window
-  bool fullscreen = false;
-  WINDOWPLACEMENT savedPlacement = {sizeof(WINDOWPLACEMENT)};
-  LONG_PTR savedStyle = 0;
 
   // input
   float videoX0 = 0, videoY0 = 0, videoX1 = 0, videoY1 = 0;  // where the video is drawn (client px)
@@ -106,10 +112,11 @@ struct App {
   unsigned buttonsDown = 0;  // bitmask of mouse buttons we sent "down" for
   bool cursorHidden = false;
 
+  std::function<void()> onToggleFullscreen;  // F11 over the video (the UI owns the window state)
+
   // UI state
   std::string toast;
   double toastUntil = 0;
-  char pasteBuf[4096] = {};
   int customBitrate = 5000;
   int customGop = 60;
 
@@ -122,10 +129,24 @@ struct App {
   void LoadCaptureFormats();   // async, for the device in settings
   void StartCapture();         // (re)starts with the device/format in settings
   void StartAudio();           // (re)starts audio for the current mode per settings (or stops it)
-  void ToggleFullscreen();
   void ReleaseMouseCapture();
+  void ReleaseAllInput();      // keys, mouse buttons and mouse capture (focus lost)
+  void SendKeyCombo(std::initializer_list<const char*> keys);  // press in order, release in reverse
+
+  // core.cpp: one frame of work (poll tasks, refresh status, present video). Call once per vsync.
+  void Tick();
+  // Where the video goes in an aw x ah area (client px), per the layout setting. Sets videoX0..videoY1.
+  void LayoutVideo(float aw, float ah);
+  VideoMessage CurrentVideoMessage() const;
+  // Window messages for the video window.
+  bool HandleCursor(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+  bool HandleInput(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result);
+  void Shutdown();             // stops every source and worker (not the renderer)
+
 };
 
-// ui.cpp
-void SetupImGuiStyle(float dpiScale);
-void DrawUi(App& app);
+// core.cpp: command-line test modes (results go to the log)
+int RunSelfTest(App& app);
+int RunCaptureTest(App& app);
+int RunKvmAudioTest(App& app);
+

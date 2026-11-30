@@ -1,0 +1,301 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:VidBox.UI.ViewModels"
+        xmlns:native="using:VidBox.UI.Native"
+        xmlns:views="using:VidBox.UI.Views"
+        xmlns:chrome="using:Avalonia.Controls.Chrome"
+        x:Class="VidBox.UI.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="VidBox"
+        Width="1440" Height="880" MinWidth="720" MinHeight="460"
+        WindowStartupLocation="CenterScreen"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="32"
+        chrome:WindowDrawnDecorations.TitleBarDecorations="None">
+
+  <!--
+    Laid out like the VS Code workbench (code.visualstudio.com/api/ux-guidelines):
+      activity bar | sidebar (the active view) | editor (the video)
+                                               | panel (performance, Ctrl+J)
+      status bar: source and connection on the left, pipeline on the right
+    The video is a native window that nothing can be drawn over, so containers sit beside it and transient UI
+    (notifications, the full screen exit bar) are popups.
+  -->
+  <DockPanel>
+
+    <!-- ============================================================ title bar
+      Drawn by the app (the client area extends into the window frame). The whole bar is a drag area; the caption
+      buttons opt back into input. Hidden in full screen. -->
+    <Border x:Name="TitleBar" DockPanel.Dock="Top" Classes="bar titlebar" BorderThickness="0,0,0,1" Height="32"
+            IsVisible="{Binding ShowChrome}" chrome:WindowDecorationProperties.ElementRole="TitleBar">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Orientation="Horizontal" Spacing="8" Margin="14,0,0,0" IsHitTestVisible="False">
+          <TextBlock Classes="titleicon" Text="&#xE714;" />
+          <TextBlock Classes="titletext" Text="{Binding $parent[Window].Title}" />
+        </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal">
+          <Button Classes="caption" Content="&#xE921;" Click="OnMinimizeClick" ToolTip.Tip="Minimize"
+                  AutomationProperties.Name="Minimize" chrome:WindowDecorationProperties.ElementRole="User" />
+          <Button x:Name="MaximizeButton" Classes="caption" Content="&#xE922;" Click="OnMaximizeClick"
+                  ToolTip.Tip="Maximize" AutomationProperties.Name="Maximize"
+                  chrome:WindowDecorationProperties.ElementRole="User" />
+          <Button Classes="caption close" Content="&#xE8BB;" Click="OnCloseClick" ToolTip.Tip="Close"
+                  AutomationProperties.Name="Close" chrome:WindowDecorationProperties.ElementRole="User" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ============================================================ status bar -->
+    <Border DockPanel.Dock="Bottom" Classes="bar" BorderThickness="0,1,0,0" Height="23"
+            IsVisible="{Binding ShowStatusBar}">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Orientation="Horizontal">
+          <Button Classes="status remote" Command="{Binding ShowViewCommand}" CommandParameter="Settings"
+                  ToolTip.Tip="Source" AutomationProperties.Name="Source">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Classes="statusicon" Text="&#xE714;" />
+              <TextBlock Text="{Binding SourceIndicator}" />
+            </StackPanel>
+          </Button>
+          <TextBlock Classes="dim" FontSize="12" Margin="8,0" VerticalAlignment="Center" Text="Not connected"
+                     IsVisible="{Binding IsLogin}" />
+          <Button Classes="status" Classes.problem="{Binding StatusProblem}" IsVisible="{Binding IsMain}"
+                  Command="{Binding ShowViewCommand}" CommandParameter="Video" ToolTip.Tip="Connection">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Classes="statusicon" Text="{Binding StatusGlyph}" />
+              <TextBlock Text="{Binding StatusText}" />
+            </StackPanel>
+          </Button>
+          <Button Classes="status" IsVisible="{Binding IsMain}" Content="{Binding StatusSource}"
+                  Command="{Binding ShowViewCommand}" CommandParameter="Video" ToolTip.Tip="Source details" />
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" IsVisible="{Binding IsMain}">
+          <Button Classes="status" Content="{Binding StatusGame}" Command="{Binding TogglePerfCommand}"
+                  ToolTip.Tip="Performance (Ctrl+J)" />
+          <Button Classes="status" Content="{Binding StatusOutput}" Command="{Binding TogglePerfCommand}"
+                  ToolTip.Tip="Performance (Ctrl+J)" />
+          <Button Classes="status" Content="{Binding StatusFg}" IsVisible="{Binding StatusFgVisible}"
+                  Command="{Binding ShowViewCommand}" CommandParameter="FrameGen" ToolTip.Tip="Frame generation" />
+          <Button Classes="status" Content="{Binding StatusVsr}" IsVisible="{Binding StatusVsrVisible}"
+                  Command="{Binding ShowViewCommand}" CommandParameter="SuperRes" ToolTip.Tip="Super resolution" />
+          <Button Classes="status" Content="{Binding StatusDecoder}" Command="{Binding TogglePerfCommand}"
+                  ToolTip.Tip="Decoder" />
+          <Button Classes="status" Content="{Binding StatusGpu}" Command="{Binding ShowViewCommand}"
+                  CommandParameter="Settings" ToolTip.Tip="GPU" />
+          <Button Classes="status" Command="{Binding ToggleFullscreenCommand}" ToolTip.Tip="Full screen (F11)"
+                  AutomationProperties.Name="Full screen">
+            <TextBlock Classes="statusicon" Text="&#xE740;" />
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <Panel>
+      <!-- ============================================================ welcome -->
+      <ScrollViewer IsVisible="{Binding IsLogin}" Background="{StaticResource VbBg}">
+        <StackPanel MaxWidth="980" Margin="56,64,56,40" HorizontalAlignment="Center">
+          <TextBlock Text="VidBox" FontSize="40" FontWeight="Light" />
+          <TextBlock Classes="dim" FontSize="16" Margin="0,2,0,40"
+                     Text="GL.iNet GLKVM and capture card client with NVIDIA frame generation and super resolution" />
+
+          <Grid ColumnDefinitions="300,48,*">
+            <!-- start actions -->
+            <StackPanel>
+              <TextBlock Text="Start" FontSize="18" Margin="0,0,0,10" />
+              <ListBox Classes="start" views:Sel.Index="{Binding ModeIndex}" IsEnabled="{Binding CanEditLogin}">
+                <ListBoxItem AutomationProperties.Name="Connect to a GLKVM">
+                  <StackPanel Orientation="Horizontal" Spacing="10">
+                    <TextBlock FontFamily="{StaticResource VbIcons}" Text="&#xE968;" VerticalAlignment="Center" />
+                    <TextBlock Text="Connect to a GLKVM" />
+                  </StackPanel>
+                </ListBoxItem>
+                <ListBoxItem AutomationProperties.Name="Use a capture card">
+                  <StackPanel Orientation="Horizontal" Spacing="10">
+                    <TextBlock FontFamily="{StaticResource VbIcons}" Text="&#xE714;" VerticalAlignment="Center" />
+                    <TextBlock Text="Use a capture card" />
+                  </StackPanel>
+                </ListBoxItem>
+              </ListBox>
+              <TextBlock Classes="hint" Margin="10,16,0,0"
+                         Text="A GLKVM brings picture, sound, keyboard, mouse and power control over the network. A capture card brings picture and sound only." />
+            </StackPanel>
+
+            <!-- the chosen source's form -->
+            <StackPanel Grid.Column="2" MaxWidth="440" HorizontalAlignment="Left" Spacing="6">
+              <TextBlock Text="{Binding StartTitle}" FontSize="18" />
+              <TextBlock Classes="dim" Text="{Binding StartSubtitle}" Margin="0,0,0,8" />
+
+              <StackPanel Spacing="6" IsVisible="{Binding IsKvmMode}" IsEnabled="{Binding CanEditLogin}">
+                <TextBlock Text="Device address" />
+                <TextBox Text="{Binding Host}" PlaceholderText="192.168.8.138" />
+                <TextBlock Text="Username" Margin="0,4,0,0" />
+                <TextBox Text="{Binding User}" />
+                <TextBlock Text="Password" Margin="0,4,0,0" />
+                <TextBox Text="{Binding Password}" PasswordChar="●">
+                  <TextBox.KeyBindings>
+                    <KeyBinding Gesture="Enter" Command="{Binding LoginCommand}" />
+                  </TextBox.KeyBindings>
+                </TextBox>
+                <CheckBox IsChecked="{Binding Remember}" Content="Remember password on this PC" />
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
+                  <Button Classes="accent" MinWidth="120" HorizontalContentAlignment="Center"
+                          Content="{Binding LoginButtonText}" Command="{Binding LoginCommand}" />
+                  <Button Content="Connect with the saved password" IsVisible="{Binding PasswordSaved}"
+                          Command="{Binding LoginSavedCommand}" />
+                </StackPanel>
+              </StackPanel>
+
+              <StackPanel Spacing="6" IsVisible="{Binding IsCaptureMode}">
+                <TextBlock Text="Capture card" />
+                <Grid ColumnDefinitions="*,6,Auto">
+                  <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding DeviceNames}"
+                            views:Sel.Index="{Binding DeviceIndex}" PlaceholderText="{Binding DevicePlaceholder}" />
+                  <Button Grid.Column="2" Content="Refresh" Command="{Binding RefreshDevicesCommand}" />
+                </Grid>
+                <TextBlock Text="Format" Margin="0,4,0,0" />
+                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding StartFormatLabels}"
+                          views:Sel.Index="{Binding StartFormatIndex}" IsEnabled="{Binding StartFormatsLoaded}"
+                          MaxDropDownHeight="420" />
+                <TextBlock Classes="warning" Text="{Binding StartFormatsError}"
+                           IsVisible="{Binding StartFormatsError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <CheckBox IsChecked="{Binding CaptureAutoStart}" Content="Start automatically on launch" />
+                <Button Classes="accent" MinWidth="120" HorizontalContentAlignment="Center" Margin="0,6,0,0"
+                        Content="Start" Command="{Binding StartCaptureCommand}" IsEnabled="{Binding CanStartCapture}" />
+              </StackPanel>
+
+              <TextBlock Classes="error" Margin="0,8,0,0" Text="{Binding LoginError}" IsVisible="{Binding HasLoginError}" />
+              <Button IsVisible="{Binding CertMismatch}" Content="I reset the KVM - trust its new certificate"
+                      Command="{Binding TrustNewCertCommand}" />
+              <TextBlock Classes="warning" Text="{Binding FatalError}" IsVisible="{Binding HasFatalError}" />
+            </StackPanel>
+          </Grid>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- ============================================================ workbench -->
+      <Grid ColumnDefinitions="Auto,Auto,*" IsVisible="{Binding IsMain}">
+
+        <!-- activity bar -->
+        <Border Classes="bar" BorderThickness="0,0,1,0" IsVisible="{Binding ShowActivityBar}">
+          <DockPanel>
+            <ToggleButton DockPanel.Dock="Bottom" Classes="activity" Content="&#xE713;" ToolTip.Tip="Settings"
+                          AutomationProperties.Name="Settings" IsChecked="{Binding PanelSettings}" />
+            <StackPanel>
+              <ToggleButton Classes="activity" Content="&#xE714;" ToolTip.Tip="Video" AutomationProperties.Name="Video"
+                            IsChecked="{Binding PanelVideo}" />
+              <Panel>
+                <ToggleButton Classes="activity" Content="{Binding AudioIcon}" ToolTip.Tip="Audio"
+                              AutomationProperties.Name="Audio" IsChecked="{Binding PanelAudio}" />
+                <Rectangle Classes="activitybadge" IsVisible="{Binding AudioOn}" />
+              </Panel>
+              <Panel>
+                <ToggleButton Classes="activity" Content="&#xE945;" ToolTip.Tip="Frame generation"
+                              AutomationProperties.Name="Frame generation" IsChecked="{Binding PanelFrameGen}" />
+                <Rectangle Classes="activitybadge" IsVisible="{Binding FrameGenOn}" />
+              </Panel>
+              <Panel>
+                <ToggleButton Classes="activity" Content="&#xE8A3;" ToolTip.Tip="Super resolution"
+                              AutomationProperties.Name="Super resolution" IsChecked="{Binding PanelSuperRes}" />
+                <Rectangle Classes="activitybadge" IsVisible="{Binding SuperResOn}" />
+              </Panel>
+              <ToggleButton Classes="activity" Content="&#xE765;" ToolTip.Tip="Input (keyboard and mouse)"
+                            AutomationProperties.Name="Input" IsVisible="{Binding ShowKvmTools}"
+                            IsChecked="{Binding PanelInput}" />
+              <ToggleButton Classes="activity" Content="&#xE7E8;" ToolTip.Tip="Power" AutomationProperties.Name="Power"
+                            IsVisible="{Binding ShowPowerTool}" IsChecked="{Binding PanelPower}" />
+            </StackPanel>
+          </DockPanel>
+        </Border>
+
+        <!-- primary sidebar: the active view -->
+        <Border Grid.Column="1" Width="320" Classes="bar" BorderThickness="0,0,1,0" IsVisible="{Binding PaneOpen}">
+          <DockPanel>
+            <Grid DockPanel.Dock="Top" Height="35" ColumnDefinitions="*,Auto" Margin="20,0,8,0">
+              <TextBlock Classes="viewtitle" Text="{Binding PanelTitle}" />
+              <Button Grid.Column="1" Classes="viewaction" Content="&#xE76B;" ToolTip.Tip="Hide sidebar (Ctrl+B)"
+                      AutomationProperties.Name="Hide sidebar" Command="{Binding ToggleSidebarCommand}" />
+            </Grid>
+            <ScrollViewer>
+              <views:Panels />
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+
+        <!-- editor (video) and panel (performance) -->
+        <Grid Grid.Column="2" RowDefinitions="*,Auto">
+          <Panel x:Name="VideoArea" Background="Black">
+            <native:VideoHost x:Name="Video" IsVisible="{Binding ShowVideo}" />
+            <Border Classes="card" Padding="24,20" MaxWidth="560" HorizontalAlignment="Center"
+                    VerticalAlignment="Center" IsVisible="{Binding ShowVideoMessage}">
+              <StackPanel Spacing="10">
+                <TextBlock Text="{Binding VideoMessageTitle}" FontSize="20" TextWrapping="Wrap" />
+                <TextBlock Classes="dim" Text="{Binding VideoMessageBody}" TextWrapping="Wrap" LineHeight="22"
+                           IsVisible="{Binding HasVideoMessageBody}" />
+                <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding VideoMessageRetry}">
+                  <Button Classes="accent" Content="Try again" Command="{Binding StartCaptureCommand}" />
+                  <Button Content="Choose another device" Command="{Binding ChooseAnotherDeviceCommand}" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- notification (bottom right, one at a time) -->
+            <Popup PlacementTarget="VideoArea" Placement="AnchorAndGravity" PlacementAnchor="BottomRight"
+                   PlacementGravity="TopLeft" HorizontalOffset="-14" VerticalOffset="-14"
+                   IsLightDismissEnabled="False" IsOpen="{Binding HasToast}">
+              <Border Classes="card" Width="380" Padding="12,10" BoxShadow="0 4 16 0 #80000000">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <TextBlock FontFamily="{StaticResource VbIcons}" Text="&#xE946;" Foreground="{StaticResource VbAccentHover}"
+                             Margin="0,2,10,0" VerticalAlignment="Top" />
+                  <TextBlock Grid.Column="1" Text="{Binding Toast}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                  <Button Grid.Column="2" Classes="viewaction" Content="&#xE711;" ToolTip.Tip="Close"
+                          AutomationProperties.Name="Close notification" Command="{Binding DismissToastCommand}"
+                          VerticalAlignment="Top" Margin="8,-4,-4,0" />
+                </Grid>
+              </Border>
+            </Popup>
+
+            <!-- full screen exit bar: a popup is its own window, so it can sit over the video -->
+            <Popup x:Name="FullscreenBar" PlacementTarget="VideoArea" Placement="AnchorAndGravity"
+                   PlacementAnchor="Top" PlacementGravity="Bottom" VerticalOffset="10" IsLightDismissEnabled="False">
+              <Border Classes="card" Padding="14,8" BoxShadow="0 4 16 0 #80000000">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                  <TextBlock Classes="dim" VerticalAlignment="Center" Text="Press F11 or" />
+                  <Button Classes="accent" Padding="12,6" Content="Exit full screen"
+                          AutomationProperties.Name="Exit full screen" Command="{Binding ToggleFullscreenCommand}" />
+                </StackPanel>
+              </Border>
+            </Popup>
+          </Panel>
+
+          <!-- panel: performance (horizontal, hideable) -->
+          <Border Grid.Row="1" Classes="bar" BorderThickness="0,1,0,0" IsVisible="{Binding ShowPerf}">
+            <DockPanel>
+              <Grid DockPanel.Dock="Top" Height="35" ColumnDefinitions="*,Auto" Margin="20,0,8,0">
+                <TextBlock Classes="viewtitle" Text="PERFORMANCE" />
+                <Button Grid.Column="1" Classes="viewaction" Content="&#xE711;" ToolTip.Tip="Hide panel (Ctrl+J)"
+                        AutomationProperties.Name="Hide panel" Command="{Binding TogglePerfCommand}" />
+              </Grid>
+              <ItemsControl ItemsSource="{Binding PerfStats}" Margin="20,0,20,14">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:MainViewModel+Stat">
+                    <StackPanel Width="150" Margin="0,0,16,8">
+                      <TextBlock Classes="dim" FontSize="11" FontWeight="Bold" Text="{Binding Label}" />
+                      <TextBlock Classes="statvalue" Text="{Binding Value}" />
+                      <TextBlock Classes="dim" FontSize="12" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </DockPanel>
+          </Border>
+        </Grid>
+      </Grid>
+    </Panel>
+  </DockPanel>
+</Window>

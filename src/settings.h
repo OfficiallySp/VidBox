@@ -1,6 +1,8 @@
 #pragma once
 #include <string>
 
+#include "json.hpp"
+
 enum class VideoLayout { Fit = 0, Stretch = 1, Original = 2 };
 enum class FgTarget { MatchDisplay = 0, X2 = 1, X3 = 2, X4 = 3, Custom = 4 };
 enum class SrTarget { P1440 = 0, P2160 = 1, Window = 2 };
@@ -70,6 +72,9 @@ struct Settings {
 
   bool Load();
   bool Save() const;
+  // Same keys as settings.json. FromJson ignores missing or mistyped keys.
+  nlohmann::json ToJson() const;
+  void FromJson(const nlohmann::json& j);
 };
 
 Settings& GetSettings();

@@ -1,0 +1,473 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="VidBox.UI.App"
+             RequestedThemeVariant="Dark">
+
+  <!--
+    The VidBox theme. Every colour and corner in the app comes from here: square corners everywhere, one dark palette
+    and the Fluent controls mapped onto it.
+  -->
+  <Application.Resources>
+    <ResourceDictionary>
+      <!-- palette -->
+      <Color x:Key="VbBgColor">#111215</Color>
+      <Color x:Key="VbPanelColor">#1E1F23</Color>
+      <Color x:Key="VbPanel2Color">#292A2F</Color>
+      <Color x:Key="VbPanel3Color">#34363C</Color>
+      <Color x:Key="VbAccentColor">#3478F6</Color>
+      <SolidColorBrush x:Key="VbBg" Color="{StaticResource VbBgColor}" />
+      <SolidColorBrush x:Key="VbPanel" Color="{StaticResource VbPanelColor}" />
+      <SolidColorBrush x:Key="VbPanel2" Color="{StaticResource VbPanel2Color}" />
+      <SolidColorBrush x:Key="VbPanel3" Color="{StaticResource VbPanel3Color}" />
+      <SolidColorBrush x:Key="VbBorder" Color="#2A2C32" />
+      <SolidColorBrush x:Key="VbText" Color="#EDEDF2" />
+      <SolidColorBrush x:Key="VbTextDim" Color="#999EA8" />
+      <SolidColorBrush x:Key="VbAccent" Color="{StaticResource VbAccentColor}" />
+      <SolidColorBrush x:Key="VbAccentHover" Color="#4A8BFF" />
+      <SolidColorBrush x:Key="VbSuccess" Color="#4DC778" />
+      <SolidColorBrush x:Key="VbWarning" Color="#FAB333" />
+      <SolidColorBrush x:Key="VbError" Color="#F25454" />
+      <SolidColorBrush x:Key="VbDanger" Color="#5A2328" />
+      <SolidColorBrush x:Key="VbDangerHover" Color="#6E2A30" />
+      <FontFamily x:Key="VbIcons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+      <!-- square corners for every Fluent control -->
+      <CornerRadius x:Key="ControlCornerRadius">0</CornerRadius>
+      <CornerRadius x:Key="OverlayCornerRadius">0</CornerRadius>
+      <CornerRadius x:Key="SliderThumbCornerRadius">0</CornerRadius>
+
+      <!-- on/off switch (toggles are the one rounded control) -->
+      <ControlTheme x:Key="VbSwitch" TargetType="ToggleButton">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource VbText}" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Padding" Value="0,6" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Grid ColumnDefinitions="Auto,*" Background="{TemplateBinding Background}" Margin="{TemplateBinding Padding}">
+              <Panel Width="38" Height="20" VerticalAlignment="Center">
+                <Border x:Name="Track" Background="{StaticResource VbPanel2}" BorderBrush="{StaticResource VbTextDim}"
+                        BorderThickness="1" CornerRadius="10" />
+                <Border x:Name="Knob" Width="12" Height="12" Margin="4,0" HorizontalAlignment="Left"
+                        VerticalAlignment="Center" Background="{StaticResource VbTextDim}" CornerRadius="6" />
+              </Panel>
+              <ContentPresenter Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"
+                                Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                Foreground="{TemplateBinding Foreground}" />
+            </Grid>
+          </ControlTemplate>
+        </Setter>
+        <Style Selector="^:pointerover /template/ Border#Track">
+          <Setter Property="BorderBrush" Value="{StaticResource VbText}" />
+        </Style>
+        <Style Selector="^:pointerover /template/ Border#Knob">
+          <Setter Property="Background" Value="{StaticResource VbText}" />
+        </Style>
+        <Style Selector="^:checked /template/ Border#Track">
+          <Setter Property="Background" Value="{StaticResource VbAccent}" />
+          <Setter Property="BorderBrush" Value="{StaticResource VbAccent}" />
+        </Style>
+        <Style Selector="^:checked:pointerover /template/ Border#Track">
+          <Setter Property="Background" Value="{StaticResource VbAccentHover}" />
+          <Setter Property="BorderBrush" Value="{StaticResource VbAccentHover}" />
+        </Style>
+        <Style Selector="^:checked /template/ Border#Knob">
+          <Setter Property="HorizontalAlignment" Value="Right" />
+          <Setter Property="Background" Value="White" />
+        </Style>
+        <Style Selector="^:disabled">
+          <Setter Property="Opacity" Value="0.45" />
+        </Style>
+      </ControlTheme>
+
+      <!-- collapsible view section (VS Code: a view's sections, uppercase header with a chevron) -->
+      <ControlTheme x:Key="VbSectionHeader" TargetType="ToggleButton">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{StaticResource VbText}" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Border x:Name="Bg" Background="{TemplateBinding Background}" Height="26" Padding="6,0,12,0">
+              <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <TextBlock x:Name="Chevron" Text="&#xE76C;" FontFamily="{StaticResource VbIcons}" FontSize="10"
+                           Width="14" VerticalAlignment="Center" />
+                <ContentPresenter Content="{TemplateBinding Content}" VerticalAlignment="Center" FontSize="11"
+                                  FontWeight="Bold" />
+              </StackPanel>
+            </Border>
+          </ControlTemplate>
+        </Setter>
+        <Style Selector="^:pointerover /template/ Border#Bg">
+          <Setter Property="Background" Value="{StaticResource VbPanel2}" />
+        </Style>
+        <Style Selector="^:checked /template/ TextBlock#Chevron">
+          <Setter Property="Text" Value="&#xE70D;" />
+        </Style>
+      </ControlTheme>
+      <ControlTheme x:Key="VbSection" TargetType="Expander">
+        <Setter Property="IsExpanded" Value="True" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="Template">
+          <ControlTemplate>
+            <DockPanel>
+              <Border DockPanel.Dock="Top" BorderBrush="{StaticResource VbBorder}" BorderThickness="0,1,0,0">
+                <ToggleButton Theme="{StaticResource VbSectionHeader}" Content="{TemplateBinding Header}"
+                              IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" />
+              </Border>
+              <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                IsVisible="{TemplateBinding IsExpanded}" Padding="20,2,14,14" />
+            </DockPanel>
+          </ControlTemplate>
+        </Setter>
+      </ControlTheme>
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <!-- Fluent's built-in controls (text boxes, dropdowns, check boxes, sliders, tooltips, scroll bars) take these. -->
+    <FluentTheme>
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Dark"
+                               Accent="#3478F6"
+                               RegionColor="#111215"
+                               ErrorText="#F25454"
+                               AltHigh="#111215" AltLow="#111215" AltMedium="#111215"
+                               AltMediumHigh="#111215" AltMediumLow="#111215"
+                               BaseHigh="#EDEDF2" BaseMediumHigh="#C8CAD0" BaseMedium="#999EA8"
+                               BaseMediumLow="#6B6F78" BaseLow="#34363C"
+                               ChromeLow="#1E1F23" ChromeMediumLow="#1E1F23" ChromeMedium="#292A2F"
+                               ChromeHigh="#3A3C42" ChromeAltLow="#C8CAD0" ChromeGray="#6B6F78"
+                               ChromeWhite="#EDEDF2" ChromeDisabledHigh="#34363C" ChromeDisabledLow="#6B6F78"
+                               ListLow="#292A2F" ListMedium="#34363C" />
+      </FluentTheme.Palettes>
+    </FluentTheme>
+
+    <Style Selector="Window">
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+      <Setter Property="Background" Value="{StaticResource VbBg}" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+    </Style>
+
+    <!-- square corners for anything that sets its own -->
+    <Style Selector="TemplatedControl">
+      <Setter Property="CornerRadius" Value="0" />
+    </Style>
+    <Style Selector="Border">
+      <Setter Property="CornerRadius" Value="0" />
+    </Style>
+    <Style Selector="ProgressBar">
+      <Setter Property="Foreground" Value="{StaticResource VbSuccess}" />
+      <Setter Property="Background" Value="{StaticResource VbPanel2}" />
+    </Style>
+    <Style Selector="Separator">
+      <Setter Property="Background" Value="{StaticResource VbBorder}" />
+    </Style>
+
+    <!-- text -->
+    <Style Selector="TextBlock.dim">
+      <Setter Property="Foreground" Value="{StaticResource VbTextDim}" />
+    </Style>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="Foreground" Value="{StaticResource VbTextDim}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="TextBlock.section">
+      <Setter Property="Foreground" Value="{StaticResource VbTextDim}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Margin" Value="0,14,0,6" />
+    </Style>
+    <Style Selector="TextBlock.title">
+      <Setter Property="FontSize" Value="18" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.error">
+      <Setter Property="Foreground" Value="{StaticResource VbError}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.warning">
+      <Setter Property="Foreground" Value="{StaticResource VbWarning}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.success">
+      <Setter Property="Foreground" Value="{StaticResource VbSuccess}" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- surfaces: cards, bars and the side panel share one look -->
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{StaticResource VbPanel}" />
+      <Setter Property="BorderBrush" Value="{StaticResource VbBorder}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.bar">
+      <Setter Property="Background" Value="{StaticResource VbPanel}" />
+      <Setter Property="BorderBrush" Value="{StaticResource VbBorder}" />
+    </Style>
+    <Style Selector="Border.chip">
+      <Setter Property="Background" Value="{StaticResource VbPanel2}" />
+      <Setter Property="Padding" Value="10,4" />
+    </Style>
+    <!-- status dots are small squares -->
+    <Style Selector="Rectangle.dot">
+      <Setter Property="Width" Value="8" />
+      <Setter Property="Height" Value="8" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- buttons -->
+    <Style Selector="Button, ToggleButton.tool">
+      <Setter Property="Background" Value="{StaticResource VbPanel2}" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Button:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbPanel3}" />
+    </Style>
+    <Style Selector="Button.wide">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.accent">
+      <Setter Property="Background" Value="{StaticResource VbAccent}" />
+      <Setter Property="Foreground" Value="White" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Padding" Value="12,9" />
+    </Style>
+    <Style Selector="Button.accent:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbAccentHover}" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="Button.danger">
+      <Setter Property="Background" Value="{StaticResource VbDanger}" />
+    </Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbDangerHover}" />
+    </Style>
+
+    <!-- toolbar icon buttons -->
+    <Style Selector="Button.tool, ToggleButton.tool">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Width" Value="38" />
+      <Setter Property="Height" Value="34" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="FontFamily" Value="{StaticResource VbIcons}" />
+      <Setter Property="FontSize" Value="16" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.tool:pointerover /template/ ContentPresenter, ToggleButton.tool:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbPanel2}" />
+    </Style>
+    <Style Selector="ToggleButton.tool:checked /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbAccent}" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="ToggleButton.tool.on:unchecked">
+      <Setter Property="Foreground" Value="{StaticResource VbSuccess}" />
+    </Style>
+
+
+    <!-- ============ workbench (VS Code layout) -->
+    <!-- activity bar: icon-only, the active item is marked by an accent bar on its left edge -->
+    <Style Selector="ToggleButton.activity">
+      <Setter Property="Width" Value="48" />
+      <Setter Property="Height" Value="48" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource VbTextDim}" />
+      <Setter Property="BorderThickness" Value="2,0,0,0" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="FontFamily" Value="{StaticResource VbIcons}" />
+      <Setter Property="FontSize" Value="20" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton.activity:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+    </Style>
+    <Style Selector="ToggleButton.activity:checked /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+      <Setter Property="BorderBrush" Value="{StaticResource VbAccent}" />
+    </Style>
+    <Style Selector="ToggleButton.activity:checked:pointerover /template/ ContentPresenter">
+      <Setter Property="BorderBrush" Value="{StaticResource VbAccent}" />
+    </Style>
+    <!-- a feature that is on: small accent marker on its icon -->
+    <Style Selector="Rectangle.activitybadge">
+      <Setter Property="Width" Value="6" />
+      <Setter Property="Height" Value="6" />
+      <Setter Property="Fill" Value="{StaticResource VbAccent}" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+      <Setter Property="Margin" Value="0,0,11,11" />
+      <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+
+    <!-- sidebar view title and toolbar -->
+    <Style Selector="TextBlock.viewtitle">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.viewaction">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Width" Value="26" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="FontFamily" Value="{StaticResource VbIcons}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.viewaction:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbPanel3}" />
+    </Style>
+    <!-- labels inside view sections -->
+    <Style Selector="TextBlock.label">
+      <Setter Property="Margin" Value="0,10,0,4" />
+    </Style>
+
+    <!-- title bar: matches the other bars; text dims while the window is inactive -->
+    <Style Selector="TextBlock.titleicon">
+      <Setter Property="FontFamily" Value="{StaticResource VbIcons}" />
+      <Setter Property="FontSize" Value="14" />
+      <Setter Property="Foreground" Value="{StaticResource VbAccent}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.titletext">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.titlebar.inactive Button.caption">
+      <Setter Property="Foreground" Value="{StaticResource VbTextDim}" />
+    </Style>
+    <Style Selector="Border.titlebar.inactive TextBlock.titletext">
+      <Setter Property="Foreground" Value="{StaticResource VbTextDim}" />
+    </Style>
+    <Style Selector="Border.titlebar.inactive TextBlock.titleicon">
+      <Setter Property="Foreground" Value="{StaticResource VbTextDim}" />
+    </Style>
+    <Style Selector="Button.caption">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+      <Setter Property="Width" Value="46" />
+      <Setter Property="Height" Value="31" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="FontFamily" Value="{StaticResource VbIcons}" />
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.caption:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbPanel3}" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+    </Style>
+    <Style Selector="Button.caption:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbPanel2}" />
+    </Style>
+    <Style Selector="Button.caption.close:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#C42B1C" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="Button.caption.close:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#B22A1B" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+
+    <!-- status bar: 22 px, plain text items with a hover highlight; no custom colours -->
+    <Style Selector="Button.status">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+      <Setter Property="Height" Value="22" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="8,0" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.status:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1FFFFFFF" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+    </Style>
+    <Style Selector="Button.status.remote">
+      <Setter Property="Background" Value="{StaticResource VbAccent}" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="Button.status.remote:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbAccentHover}" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+    <!-- error background: last resort, only while the source has actually failed -->
+    <Style Selector="Button.status.problem">
+      <Setter Property="Background" Value="{StaticResource VbDanger}" />
+    </Style>
+    <Style Selector="TextBlock.statusicon">
+      <Setter Property="FontFamily" Value="{StaticResource VbIcons}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- welcome page: start actions as a list of links -->
+    <Style Selector="ListBox.start">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="ListBox.start ListBoxItem">
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Foreground" Value="{StaticResource VbAccentHover}" />
+    </Style>
+    <Style Selector="ListBox.start ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbPanel2}" />
+      <Setter Property="Foreground" Value="{StaticResource VbAccentHover}" />
+    </Style>
+    <Style Selector="ListBox.start ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbPanel2}" />
+      <Setter Property="Foreground" Value="{StaticResource VbText}" />
+      <Setter Property="BorderBrush" Value="{StaticResource VbAccent}" />
+      <Setter Property="BorderThickness" Value="2,0,0,0" />
+    </Style>
+
+    <!-- performance panel -->
+    <Style Selector="TextBlock.statvalue">
+      <Setter Property="FontSize" Value="20" />
+      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas" />
+    </Style>
+
+    <!-- segmented control: a ListBox with one row of equal items -->
+    <Style Selector="ListBox.seg">
+      <Setter Property="Background" Value="{StaticResource VbPanel2}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="2" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+      <Setter Property="ItemsPanel">
+        <ItemsPanelTemplate>
+          <UniformGrid Rows="1" />
+        </ItemsPanelTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ListBox.seg ListBoxItem">
+      <Setter Property="Padding" Value="6,6" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+    <Style Selector="ListBox.seg ListBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbPanel3}" />
+    </Style>
+    <Style Selector="ListBox.seg ListBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbAccent}" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="ListBox.seg ListBoxItem:selected:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource VbAccentHover}" />
+    </Style>
+  </Application.Styles>
+</Application>

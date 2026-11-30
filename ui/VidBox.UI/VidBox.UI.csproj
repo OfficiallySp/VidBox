@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- VidBox (Avalonia UI). The engine is VidBoxCore.dll from the native build (build.cmd), copied next to the exe. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>VidBox</AssemblyName>
+    <RootNamespace>VidBox.UI</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Where VidBoxCore.dll is: build\ by default; build.cmd passes -p:NativeBuildDir for release builds. -->
+    <NativeBuildDir Condition="'$(NativeBuildDir)' == ''">$(MSBuildThisFileDirectory)..\..\build</NativeBuildDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <!-- VidBoxCore.dll and the FFmpeg DLLs it loads. -->
+  <ItemGroup>
+    <None Include="$(NativeBuildDir)\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="CheckNativeBuild" BeforeTargets="Build" Condition="!Exists('$(NativeBuildDir)\VidBoxCore.dll')">
+    <Warning Text="$(NativeBuildDir)\VidBoxCore.dll not found. Run build.cmd in the repository root first." />
+  </Target>
+
+</Project>

@@ -1,22 +1,14 @@
-// VidBox - native GLKVM and capture card client with NVIDIA frame generation and super resolution.
+// Host-independent VidBox logic: source control, frame generation pacing, input forwarding and the test modes.
+// Run by VidBoxCore.dll (vidbox_api.cpp).
 #include "app.h"
 #include "common.h"
 #include "input.h"
 
 #include <windowsx.h>
-#include <timeapi.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
 #include <cmath>
-
-#include "imgui.h"
-#include "imgui_impl_dx11.h"
-#include "imgui_impl_win32.h"
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
-
-static App* g_app = nullptr;
 
 // ------------------------------------------------------------------ App actions
 
@@ -176,26 +168,6 @@ void App::Logout() {
   renderer.ClearVideo();
   shownA = shownB = 0;
   screen = Screen::Login;
-  panel = Panel::None;
-}
-
-void App::ToggleFullscreen() {
-  if (!fullscreen) {
-    savedStyle = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    GetWindowPlacement(hwnd, &savedPlacement);
-    MONITORINFO mi = {sizeof(mi)};
-    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
-    SetWindowLongPtrW(hwnd, GWL_STYLE, (savedStyle & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
-    SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                 mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-    fullscreen = true;
-  } else {
-    SetWindowLongPtrW(hwnd, GWL_STYLE, savedStyle);
-    SetWindowPlacement(hwnd, &savedPlacement);
-    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-    fullscreen = false;
-  }
 }
 
 static void ReleaseButtons(App* app) {
@@ -227,6 +199,20 @@ static void CaptureRelativeMouse(App* app) {
   app->cursorHidden = true;
   SetCursor(nullptr);
   app->Toast("Mouse captured. Press Ctrl+Alt to release.", 4.0);
+}
+
+void App::ReleaseAllInput() {
+  kvm.ReleaseAllKeys();
+  ReleaseButtons(this);
+  ReleaseMouseCapture();
+}
+
+void App::SendKeyCombo(std::initializer_list<const char*> keys) {
+  for (const char* k : keys) kvm.SendKey(k, true);
+  Sleep(30);
+  std::vector<const char*> rev(keys);
+  std::reverse(rev.begin(), rev.end());
+  for (const char* k : rev) kvm.SendKey(k, false);
 }
 
 // ------------------------------------------------------------------ Frame generation presentation
@@ -455,8 +441,7 @@ static void OnMouseButton(App* a, int index, bool down, LPARAM lp) {
   unsigned bit = 1u << index;
   int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
   if (down) {
-    bool overUi = ImGui::GetIO().WantCaptureMouse;
-    if (!a->relativeCaptured && (overUi || !InVideo(a, x, y))) return;
+    if (!a->relativeCaptured && !InVideo(a, x, y)) return;
     if (!a->status.mouseAbsolute && !a->relativeCaptured) {
       CaptureRelativeMouse(a);  // first click only captures the mouse
       return;
@@ -480,7 +465,7 @@ static bool OnKey(App* a, UINT msg, WPARAM wp, LPARAM lp) {
   if (a->screen != Screen::Main) return false;
   bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
   if (wp == VK_F11) {
-    if (down && !(lp & (1 << 30))) a->ToggleFullscreen();
+    if (down && !(lp & (1 << 30)) && a->onToggleFullscreen) a->onToggleFullscreen();
     return true;
   }
   if (a->relativeCaptured && down && (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000)) {
@@ -489,7 +474,6 @@ static bool OnKey(App* a, UINT msg, WPARAM wp, LPARAM lp) {
     a->Toast("Mouse released");
     return true;
   }
-  if (ImGui::GetIO().WantTextInput) return false;
   if (a->CaptureMode() || !GetSettings().keyboardEnabled) return false;
   const char* code = KeyCodeFromMessage(wp, lp);
   if (!code) return false;
@@ -501,7 +485,7 @@ static void OnWheel(App* a, int delta, bool horizontal, int sx, int sy) {
   if (!MouseActive(a)) return;
   POINT pt = {sx, sy};
   ScreenToClient(a->hwnd, &pt);
-  if (!a->relativeCaptured && (ImGui::GetIO().WantCaptureMouse || !InVideo(a, pt.x, pt.y))) return;
+  if (!a->relativeCaptured && !InVideo(a, pt.x, pt.y)) return;
   const Settings& s = GetSettings();
   a->wheelAccum += delta;
   while (std::abs(a->wheelAccum) >= WHEEL_DELTA) {
@@ -513,67 +497,56 @@ static void OnWheel(App* a, int delta, bool horizontal, int sx, int sy) {
   }
 }
 
-static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  App* a = g_app;
-  if (msg == WM_SETCURSOR && a && LOWORD(lp) == HTCLIENT && ImGui::GetCurrentContext()) {
-    // Must run before ImGui's handler, which would otherwise restore the arrow cursor.
-    POINT pt;
-    GetCursorPos(&pt);
-    ScreenToClient(hwnd, &pt);
-    bool hide = a->cursorHidden ||
-                (a->screen == Screen::Main && !a->CaptureMode() && !GetSettings().showCursor && a->status.mouseAbsolute &&
-                 InVideo(a, pt.x, pt.y) && !ImGui::GetIO().WantCaptureMouse);
-    if (hide) { SetCursor(nullptr); return TRUE; }
-  }
-  if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 1;
+// ------------------------------------------------------------------ Window messages
+
+bool App::HandleCursor(HWND hwnd, UINT msg, WPARAM, LPARAM lp) {
+  if (msg != WM_SETCURSOR || LOWORD(lp) != HTCLIENT) return false;
+  POINT pt;
+  GetCursorPos(&pt);
+  ScreenToClient(hwnd, &pt);
+  bool hide = cursorHidden || (screen == Screen::Main && !CaptureMode() && !GetSettings().showCursor &&
+                               status.mouseAbsolute && InVideo(this, pt.x, pt.y));
+  if (!hide) return false;
+  SetCursor(nullptr);
+  return true;
+}
+
+bool App::HandleInput(HWND, UINT msg, WPARAM wp, LPARAM lp, LRESULT* result) {
+  App* a = this;
+  *result = 0;
   switch (msg) {
-    case WM_SIZE:
-      if (a && a->renderer.Device() && wp != SIZE_MINIMIZED) a->renderer.Resize(LOWORD(lp), HIWORD(lp));
-      return 0;
-    case WM_GETMINMAXINFO: {
-      auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
-      mm->ptMinTrackSize = {640, 420};
-      return 0;
-    }
-    case WM_DPICHANGED: {
-      RECT* r = reinterpret_cast<RECT*>(lp);
-      SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
-                   SWP_NOZORDER | SWP_NOACTIVATE);
-      if (ImGui::GetCurrentContext()) ImGui::GetStyle().FontScaleDpi = HIWORD(wp) / 96.0f;
-      return 0;
-    }
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP:
-      if (a && OnKey(a, msg, wp, lp)) return 0;
-      break;
+      return OnKey(a, msg, wp, lp);
     case WM_SYSCOMMAND:
-      if ((wp & 0xFFF0) == SC_KEYMENU) return 0;  // Alt is forwarded to the console, don't open the menu
-      break;
+      return (wp & 0xFFF0) == SC_KEYMENU;  // Alt is forwarded to the console, don't open the menu
     case WM_MOUSEMOVE:
-      if (a && MouseActive(a) && a->status.mouseAbsolute && !a->relativeCaptured) {
+      if (MouseActive(a) && a->status.mouseAbsolute && !a->relativeCaptured) {
         int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        if (a->buttonsDown || (InVideo(a, x, y) && !ImGui::GetIO().WantCaptureMouse)) MapAbsolute(a, x, y);
+        if (a->buttonsDown || InVideo(a, x, y)) MapAbsolute(a, x, y);
       }
-      break;
-    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: if (a) OnMouseButton(a, 0, true, lp); break;
-    case WM_LBUTTONUP: if (a) OnMouseButton(a, 0, false, lp); break;
-    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: if (a) OnMouseButton(a, 1, true, lp); break;
-    case WM_RBUTTONUP: if (a) OnMouseButton(a, 1, false, lp); break;
-    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: if (a) OnMouseButton(a, 2, true, lp); break;
-    case WM_MBUTTONUP: if (a) OnMouseButton(a, 2, false, lp); break;
+      return false;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: OnMouseButton(a, 0, true, lp); return false;
+    case WM_LBUTTONUP: OnMouseButton(a, 0, false, lp); return false;
+    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: OnMouseButton(a, 1, true, lp); return false;
+    case WM_RBUTTONUP: OnMouseButton(a, 1, false, lp); return false;
+    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: OnMouseButton(a, 2, true, lp); return false;
+    case WM_MBUTTONUP: OnMouseButton(a, 2, false, lp); return false;
     case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
-      if (a) OnMouseButton(a, GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 3 : 4, true, lp);
-      return TRUE;
+      OnMouseButton(a, GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 3 : 4, true, lp);
+      *result = TRUE;
+      return true;
     case WM_XBUTTONUP:
-      if (a) OnMouseButton(a, GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 3 : 4, false, lp);
-      return TRUE;
+      OnMouseButton(a, GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 3 : 4, false, lp);
+      *result = TRUE;
+      return true;
     case WM_MOUSEWHEEL:
-      if (a) OnWheel(a, GET_WHEEL_DELTA_WPARAM(wp), false, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-      break;
+      OnWheel(a, GET_WHEEL_DELTA_WPARAM(wp), false, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      return false;
     case WM_MOUSEHWHEEL:
-      if (a) OnWheel(a, GET_WHEEL_DELTA_WPARAM(wp), true, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-      break;
+      OnWheel(a, GET_WHEEL_DELTA_WPARAM(wp), true, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+      return false;
     case WM_INPUT:
-      if (a && a->relativeCaptured) {
+      if (a->relativeCaptured) {
         RAWINPUT ri;
         UINT sz = sizeof(ri);
         if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != UINT(-1) &&
@@ -583,27 +556,117 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           if (dx || dy) a->kvm.SendMouseRelative(dx, dy);
         }
       }
-      break;
+      return false;
     case WM_ACTIVATEAPP:
-      if (a && !wp) {
-        a->kvm.ReleaseAllKeys();
-        ReleaseButtons(a);
-        a->ReleaseMouseCapture();
-      }
-      break;
+      if (!wp) a->ReleaseAllInput();
+      return false;
     case WM_KILLFOCUS:
-      if (a) a->kvm.ReleaseAllKeys();
-      break;
-    case WM_DESTROY:
-      PostQuitMessage(0);
-      return 0;
+      a->kvm.ReleaseAllKeys();
+      return false;
   }
-  return DefWindowProcW(hwnd, msg, wp, lp);
+  return false;
+}
+
+// ------------------------------------------------------------------ Per-frame work
+
+void App::Tick() {
+  const Settings& s = GetSettings();
+  PollTasks(*this);
+  status = kvm.Status();
+  cstatus = capture.Status();
+  double sync = (s.audioSync && s.fgEnabled) ? pstats.addedLatencyMs : 0.0;
+  if (CaptureMode()) {
+    astatus = audio.Status();
+    audio.SetVolume(s.audioVolume);
+    audio.SetMuted(s.audioMuted);
+    audio.SetExtraDelayMs(sync + s.audioOffsetMs);
+  } else {
+    astatus = kvmPlayer.Status();
+    kvmPlayer.SetVolume(s.audioVolume);
+    kvmPlayer.SetMuted(s.audioMuted);
+    kvmPlayer.SetExtraDelayMs(sync + s.audioOffsetMs);
+  }
+  stats = pipeline.Stats();
+  UpdateVideo(*this);
+  SendPendingMouse(*this);
+}
+
+void App::LayoutVideo(float aw, float ah) {
+  videoX0 = videoY0 = videoX1 = videoY1 = 0;
+  if (!renderer.HasVideo() || aw <= 0 || ah <= 0) return;
+  float vw = float(renderer.VideoWidth()), vh = float(renderer.VideoHeight());
+  // Super resolution changes the texture size but not the picture's shape; layout uses the texture aspect.
+  float x0, y0, x1, y1;
+  switch (GetSettings().layout) {
+    case VideoLayout::Stretch: x0 = 0; y0 = 0; x1 = aw; y1 = ah; break;
+    case VideoLayout::Original: {
+      float sw = float(stats.decodedW ? stats.decodedW : vw), sh = float(stats.decodedH ? stats.decodedH : vh);
+      float k = std::min(1.0f, std::min(aw / sw, ah / sh));
+      float w = sw * k, h = sh * k;
+      x0 = std::floor((aw - w) * 0.5f); y0 = std::floor((ah - h) * 0.5f); x1 = x0 + w; y1 = y0 + h;
+      break;
+    }
+    default: {
+      float k = std::min(aw / vw, ah / vh);
+      float w = vw * k, h = vh * k;
+      x0 = std::floor((aw - w) * 0.5f); y0 = std::floor((ah - h) * 0.5f); x1 = x0 + w; y1 = y0 + h;
+      break;
+    }
+  }
+  videoX0 = x0; videoY0 = y0; videoX1 = x1; videoY1 = y1;
+}
+
+VideoMessage App::CurrentVideoMessage() const {
+  VideoMessage m;
+  const KvmStatus& st = status;
+  if (CaptureMode()) {
+    const CaptureStatus& cs = cstatus;
+    if (!cs.error.empty()) {
+      m.title = "Capture card problem";
+      m.lines.push_back(cs.error);
+      m.retry = true;
+    } else if (!cs.opened) {
+      m.title = "Opening the capture card...";
+    } else if (!cs.signal) {
+      m.title = "No signal";
+      m.lines = {"Make sure the Xbox is powered on and not in rest mode.",
+                 "Check the HDMI cable between the Xbox and the capture card.",
+                 "If the card can't capture the console's mode, set the Xbox to 1080p 60Hz."};
+    } else if (!renderer.HasVideo()) {
+      m.title = "Waiting for the first frame...";
+    }
+  } else if (!st.eventsConnected) {
+    m.title = "Connecting to the KVM...";
+  } else if (!st.sourceOnline) {
+    m.title = "No HDMI signal";
+    m.lines = {"Make sure the Xbox is powered on and not in rest mode.",
+               "Check the HDMI cable between the Xbox and the KVM.",
+               "If it persists, set the Xbox to 1080p 60Hz in TV & display options."};
+  } else if (!st.mediaConnected) {
+    m.title = "Starting video stream...";
+    if (!st.mediaError.empty()) m.lines.push_back(st.mediaError);
+  } else if (!renderer.HasVideo()) {
+    m.title = "Waiting for the first frame...";
+  }
+  return m;
+}
+
+void App::Shutdown() {
+  ReleaseMouseCapture();
+  kvm.Stop();
+  kvmPlayer.Stop();
+  audio.Stop();
+  capture.Stop();
+  if (formatTask.valid()) formatTask.wait();
+  if (loginTask.valid()) loginTask.wait();
+  if (fgPending.valid()) fgPending.wait();
+  fg.reset();
+  pipeline.Shutdown();
 }
 
 // ------------------------------------------------------------------ Self test (no KVM needed)
 
-static int RunSelfTest(App& app) {
+int RunSelfTest(App& app) {
   LogF("=== self test ===");
   int dev = app.renderer.CudaDevice();
   cudaSetDevice(dev);
@@ -655,7 +718,7 @@ static int RunSelfTest(App& app) {
 }
 
 // Lists capture devices and formats, then streams the saved (or first) device through the pipeline for 5 s.
-static int RunCaptureTest(App& app) {
+int RunCaptureTest(App& app) {
   LogF("=== capture test ===");
   auto devs = CaptureClient::ListDevices();
   LogF("capturetest: %d device(s)", int(devs.size()));
@@ -699,7 +762,7 @@ static int RunCaptureTest(App& app) {
 }
 
 // Logs in with the remembered password and runs the GLKVM WebRTC audio session for 10 s.
-static int RunKvmAudioTest(App& app) {
+int RunKvmAudioTest(App& app) {
   LogF("=== kvm audio test ===");
   Settings& s = GetSettings();
   if (!s.rememberPassword || s.passwordProtected.empty()) {
@@ -734,135 +797,3 @@ static int RunKvmAudioTest(App& app) {
   return frames > 0 ? 0 : 1;
 }
 
-// ------------------------------------------------------------------ Entry point
-
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
-  ImGui_ImplWin32_EnableDpiAwareness();
-  timeBeginPeriod(1);
-  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  Settings& s = GetSettings();
-  s.Load();
-
-  WNDCLASSEXW wc = {sizeof(wc)};
-  wc.style = CS_DBLCLKS;
-  wc.lpfnWndProc = WndProc;
-  wc.hInstance = hInst;
-  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-  wc.lpszClassName = L"VidBoxWindow";
-  RegisterClassExW(&wc);
-
-  float dpi = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
-  int ww = int(1440 * dpi), wh = int(880 * dpi);
-  HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"VidBox", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, ww,
-                              wh, nullptr, nullptr, hInst, nullptr);
-
-  auto app = std::make_unique<App>();
-  app->hwnd = hwnd;
-  std::string err;
-  if (!app->renderer.Init(hwnd, &err)) {
-    MessageBoxW(hwnd, Widen(err).c_str(), L"VidBox", MB_ICONERROR);
-    return 1;
-  }
-  g_app = app.get();
-  cudaSetDevice(app->renderer.CudaDevice());
-  cudaStreamCreate(&app->renderStream);
-  if (app->pipeline.Init(app->renderer.CudaDevice(), &err)) app->pipelineReady = true;
-  else app->fatalError = "Video decoder failed to start: " + err;
-  if (!VfxInitLibrary(nullptr)) LogF("NVIDIA VFX SDK unavailable: frame generation and super resolution disabled");
-  const wchar_t* cmdline = GetCommandLineW();
-  if (wcsstr(cmdline, L"--selftest") || wcsstr(cmdline, L"--capture-test") || wcsstr(cmdline, L"--kvm-audio-test")) {
-    int rc = wcsstr(cmdline, L"--selftest")       ? RunSelfTest(*app)
-             : wcsstr(cmdline, L"--capture-test") ? RunCaptureTest(*app)
-                                                  : RunKvmAudioTest(*app);
-    app->capture.Stop();
-    app->pipeline.Shutdown();
-    app->renderer.Shutdown();
-    return rc;
-  }
-
-  IMGUI_CHECKVERSION();
-  ImGui::CreateContext();
-  ImGuiIO& io = ImGui::GetIO();
-  io.IniFilename = nullptr;
-  dpi = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
-  SetupImGuiStyle(dpi);
-  ImGui_ImplWin32_Init(hwnd);
-  ImGui_ImplDX11_Init(app->renderer.Device(), app->renderer.Context());
-
-  strncpy(app->host, s.host.c_str(), sizeof(app->host) - 1);
-  strncpy(app->user, s.user.c_str(), sizeof(app->user) - 1);
-  app->remember = s.rememberPassword;
-  if (s.mode == SourceMode::Capture) {
-    if (s.captureAutoStart && !s.captureLink.empty()) app->StartCapture();
-  } else if (s.autoConnect && s.rememberPassword && !s.passwordProtected.empty()) {
-    app->StartLogin(true);
-  }
-
-  ShowWindow(hwnd, nCmdShow);
-  UpdateWindow(hwnd);
-
-  bool done = false;
-  while (!done) {
-    MSG msg;
-    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-      TranslateMessage(&msg);
-      DispatchMessageW(&msg);
-      if (msg.message == WM_QUIT) done = true;
-    }
-    if (done) break;
-    if (IsIconic(hwnd)) { Sleep(16); continue; }
-
-    app->renderer.WaitForNextFrame();
-    PollTasks(*app);
-    app->status = app->kvm.Status();
-    app->cstatus = app->capture.Status();
-    {
-      double sync = (s.audioSync && s.fgEnabled) ? app->pstats.addedLatencyMs : 0.0;
-      if (app->CaptureMode()) {
-        app->astatus = app->audio.Status();
-        app->audio.SetVolume(s.audioVolume);
-        app->audio.SetMuted(s.audioMuted);
-        app->audio.SetExtraDelayMs(sync + s.audioOffsetMs);
-      } else {
-        app->astatus = app->kvmPlayer.Status();
-        app->kvmPlayer.SetVolume(s.audioVolume);
-        app->kvmPlayer.SetMuted(s.audioMuted);
-        app->kvmPlayer.SetExtraDelayMs(sync + s.audioOffsetMs);
-      }
-    }
-    app->stats = app->pipeline.Stats();
-    UpdateVideo(*app);
-    SendPendingMouse(*app);
-
-    ImGui_ImplDX11_NewFrame();
-    ImGui_ImplWin32_NewFrame();
-    ImGui::NewFrame();
-    DrawUi(*app);
-    ImGui::Render();
-    app->renderer.BeginFrame(0.0f, 0.0f, 0.0f);
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    bool vsync = s.fgEnabled || s.vsync;
-    app->renderer.Present(vsync);
-  }
-
-  app->ReleaseMouseCapture();
-  app->kvm.Stop();
-  app->kvmPlayer.Stop();
-  app->audio.Stop();
-  app->capture.Stop();
-  if (app->formatTask.valid()) app->formatTask.wait();
-  if (app->loginTask.valid()) app->loginTask.wait();
-  if (app->fgPending.valid()) app->fgPending.wait();
-  app->fg.reset();
-  app->pipeline.Shutdown();
-  s.Save();
-  ImGui_ImplDX11_Shutdown();
-  ImGui_ImplWin32_Shutdown();
-  ImGui::DestroyContext();
-  g_app = nullptr;
-  app->renderer.Shutdown();
-  CoUninitialize();
-  timeEndPeriod(1);
-  return 0;
-}

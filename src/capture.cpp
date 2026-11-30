@@ -99,8 +99,50 @@ static std::string OpenErrorText(HRESULT hr) {
   return "Could not open the capture card (" + HrText(hr) + ").";
 }
 
-// Native formats, de-duplicated; `indices` receives the native media type index of each.
+// Frame rates worth offering. Cards often report dozens of odd rates (1.4, 7.5, 13.3...) per resolution;
+// those only clutter the list. NTSC variants (23.976, 29.97, 59.94, 119.88) count as their whole rate.
+static int StandardRate(double fps) {
+  static const int kRates[] = {24, 25, 30, 50, 60, 72, 75, 90, 100, 120, 144, 165, 180, 240};
+  for (int r : kRates)
+    if (std::fabs(fps - r) <= r * 0.0015) return r;  // 0.1% NTSC offset plus slack
+  return 0;
+}
+
+// Keeps one format per subtype / size / standard rate (preferring the exact whole rate over its NTSC variant).
+// Falls back to the full list when a device offers no standard rate at all.
+static void FilterRates(std::vector<CaptureFormat>& fmts, std::vector<DWORD>* indices) {
+  std::vector<CaptureFormat> out;
+  std::vector<DWORD> outIdx;
+  for (size_t i = 0; i < fmts.size(); ++i) {
+    const CaptureFormat& f = fmts[i];
+    int rate = StandardRate(f.Fps());
+    if (!rate) continue;
+    double err = std::fabs(f.Fps() - rate);
+    int slot = -1;
+    for (int k = 0; k < int(out.size()); ++k) {
+      const CaptureFormat& o = out[k];
+      if (o.subtype == f.subtype && o.width == f.width && o.height == f.height && StandardRate(o.Fps()) == rate) {
+        slot = k;
+        break;
+      }
+    }
+    if (slot < 0) {
+      out.push_back(f);
+      if (indices) outIdx.push_back((*indices)[i]);
+    } else if (err < std::fabs(out[slot].Fps() - rate)) {
+      out[slot] = f;
+      if (indices) outIdx[slot] = (*indices)[i];
+    }
+  }
+  if (out.empty()) return;
+  fmts = std::move(out);
+  if (indices) *indices = std::move(outIdx);
+}
+
+// Native formats, de-duplicated and limited to standard rates; `indices` receives the native media type index of each.
 static void EnumFormats(IMFSourceReader* r, std::vector<CaptureFormat>& out, std::vector<DWORD>* indices) {
+  std::vector<DWORD> tmpIdx;
+  if (!indices) indices = &tmpIdx;
   for (DWORD i = 0;; ++i) {
     ComPtr<IMFMediaType> t;
     if (FAILED(r->GetNativeMediaType(DWORD(MF_SOURCE_READER_FIRST_VIDEO_STREAM), i, &t))) break;
@@ -120,8 +162,9 @@ static void EnumFormats(IMFSourceReader* r, std::vector<CaptureFormat>& out, std
     for (auto& o : out) if (o.Same(f)) { dup = true; break; }
     if (dup) continue;
     out.push_back(f);
-    if (indices) indices->push_back(i);
+    indices->push_back(i);
   }
+  FilterRates(out, indices);
 }
 
 // ------------------------------------------------------------------ async callback

@@ -17,7 +17,8 @@ class Renderer {
   // Blocks until the swap chain can accept a new frame (keeps latency at one frame).
   void WaitForNextFrame();
   void BeginFrame(float r, float g, float b);
-  void Present(bool vsync);
+  HRESULT Present(bool vsync);  // DXGI_STATUS_OCCLUDED when nothing is visible
+  HANDLE FrameWaitHandle() const { return frameWait_; }  // what WaitForNextFrame waits on
 
   // Copies a CUDA image into the display texture (recreating it on size change).
   bool UploadVideo(const GpuImage& img, cudaStream_t stream);
@@ -25,6 +26,8 @@ class Renderer {
   int VideoWidth() const { return videoW_; }
   int VideoHeight() const { return videoH_; }
   bool HasVideo() const { return hasVideo_; }
+  // Draws the video texture into a rectangle of the back buffer (client px). Call between BeginFrame and Present.
+  void DrawVideo(float x0, float y0, float x1, float y1);
   void ClearVideo() { hasVideo_ = false; }
 
   ID3D11Device* Device() const { return device_; }
@@ -39,6 +42,7 @@ class Renderer {
   void CreateRenderTarget();
   void CleanupRenderTarget();
   bool EnsureVideoTexture(int w, int h);
+  bool EnsureBlit();
 
   HWND hwnd_ = nullptr;
   IDXGIFactory6* factory_ = nullptr;
@@ -56,6 +60,12 @@ class Renderer {
   cudaGraphicsResource* videoRes_ = nullptr;
   int videoW_ = 0, videoH_ = 0;
   bool hasVideo_ = false;
+
+  // DrawVideo's pipeline (created on first use)
+  ID3D11VertexShader* blitVs_ = nullptr;
+  ID3D11PixelShader* blitPs_ = nullptr;
+  ID3D11Buffer* blitCb_ = nullptr;  // scaler parameters
+  bool blitFailed_ = false;
 
   double refreshHz_ = 60.0;
   double refreshQueried_ = 0.0;
