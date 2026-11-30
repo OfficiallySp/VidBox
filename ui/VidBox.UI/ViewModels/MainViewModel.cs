@@ -607,9 +607,23 @@ public sealed partial class MainViewModel : ObservableObject
     // ------------------------------------------------------------------ Frame generation panel
 
     public bool VfxAvailable => _st.VfxAvailable;
+    public bool FgAvailable => _st.FrameGen.Available;
+    public bool FgIsAmd => _st.FrameGen.Provider == "amd";
+    public bool FgFixedRate => _st.FrameGen.FixedMultiplier > 0;
+    public bool FgTargetSelectable => !FgFixedRate;
+    public string FgHeader => FgIsAmd ? "AMD FRAME GENERATION" : "NVIDIA VIDEO FRAME GENERATION";
+    public string FgUnavailableText => FgIsAmd
+        ? $"{_st.FrameGen.Status}. AMD frame generation uses AMF's FRC, which comes with the AMD Radeon driver."
+        : "NVIDIA Video Effects SDK not found. Frame generation needs the SDK with the nvvfxvideoframegeneration feature installed.";
+    public string FgHint => FgIsAmd
+        ? "Generates a frame between each pair of the console's real ones with AMD FRC (part of the Radeon driver). A 30 fps game is shown at 60 fps."
+        : "Generates new frames between the console's real ones on your RTX GPU. A 30 fps game is shown at your monitor's refresh rate.";
+    public string FgFixedRateText =>
+        $"AMD FRC generates one frame between each real pair, so the output is {_st.FrameGen.FixedMultiplier}x the game's frame rate.";
     public bool FgEnabled { get => B("fgEnabled"); set => Set("fgEnabled", value); }
     public int FgTargetIndex { get => I("fgTarget"); set { if (value >= 0) Set("fgTarget", value); } }
     public bool FgCustom => I("fgTarget") == 4;
+    public bool FgCustomVisible => FgCustom && FgTargetSelectable;
     public double FgCustomFps { get => I("fgCustomFps"); set => Set("fgCustomFps", (int)Math.Round(value)); }
     public int FgQualityIndex { get => I("fgQuality"); set { if (value >= 0) Set("fgQuality", value); } }
     public double FgBufferMs { get => I("fgBufferMs"); set => Set("fgBufferMs", (int)Math.Round(value)); }
@@ -628,8 +642,9 @@ public sealed partial class MainViewModel : ObservableObject
         ? $"Late frames: {_st.Present.Starvations} (buffer +{_st.Present.ExtraBufferMs:0} ms)"
         : "";
     public bool FgTooSlow => B("fgEnabled") && _st.Present.FgMs > 0.8 * 1000.0 / Math.Max(1.0, _st.Present.RefreshHz);
-    public string FgTooSlowText =>
-        $"Generation takes longer than one refresh at {_st.Present.RefreshHz:0} Hz. Use Balanced, or a 2x/3x target.";
+    public string FgTooSlowText => FgIsAmd
+        ? $"Generation takes longer than one refresh at {_st.Present.RefreshHz:0} Hz. Use Performance."
+        : $"Generation takes longer than one refresh at {_st.Present.RefreshHz:0} Hz. Use Balanced, or a 2x/3x target.";
     public string LastDiff => $"Last frame difference: {_st.Stats.LastDiff:0.00}";
 
     // ------------------------------------------------------------------ Super resolution panel
@@ -643,6 +658,9 @@ public sealed partial class MainViewModel : ObservableObject
     public string SrModeHint => IsCaptureMode
         ? "Uncompressed capture is clean, so the plain modes fit best; \"Streaming artifacts\" modes help with MJPEG. Upscaled frames also feed frame generation, which costs more at 4K."
         : "\"Streaming artifacts\" modes are tuned for compressed video like the KVM's. Upscaled frames also feed frame generation, which costs more at 4K.";
+    public string SrUnavailableText => _st.GpuBackend == "d3d11"
+        ? "Super resolution is NVIDIA RTX Video Super Resolution, which needs an NVIDIA RTX GPU on the CUDA path."
+        : "NVIDIA Video Effects SDK not found. Super resolution needs the SDK with the nvvfxvideosuperres feature installed.";
     public string SrState => _st.Stats.SrState.Length > 0 ? _st.Stats.SrState : "Waiting for video";
     public bool SrStateOk => _st.Stats.SrState == "Active";
     public string SrSizes => $"{_st.Stats.DecodedW}x{_st.Stats.DecodedH}  →  {_st.Stats.OutW}x{_st.Stats.OutH}";
@@ -752,9 +770,22 @@ public sealed partial class MainViewModel : ObservableObject
     public bool CertPinned => _st.CertPinned;
     public string CertText => $"Certificate pinned: {_st.CertPinShort}...";
     public string LogoutText => IsCaptureMode ? "Stop capture (change device or mode)" : "Log out";
-    public string GpuText => $"GPU: {_st.Gpu}";
+    public string GpuText => $"GPU: {_st.Gpu}{_st.GpuBackend switch { "cuda" => " (CUDA path)", "d3d11" => " (D3D11 path)", _ => "" }}";
     public string DecoderText => $"Decoder: {(_st.Stats.DecoderName.Length > 0 ? _st.Stats.DecoderName : "-")}";
-    public string VfxText => $"NVIDIA VFX SDK: {(_st.VfxAvailable ? _st.VfxSdkDir : "not found")}";
+    public string VfxText => _st.FrameGen.Provider switch
+    {
+        "amd" => $"Frame generation: AMD FRC, {_st.FrameGen.Status}",
+        "nvidia" => $"NVIDIA VFX SDK: {(_st.VfxAvailable ? _st.VfxSdkDir : "not found")}",
+        _ => "Frame generation: no GPU",
+    };
+
+    // Which GPU path the engine uses (settings.h, GpuBackendPref); read at startup.
+    public List<string> GpuBackendLabels { get; } =
+        ["Automatic", "NVIDIA (CUDA)", "D3D11 (AMD and other GPUs)"];
+    public int GpuBackendIndex { get => I("gpuBackend"); set { if (value is >= 0 and <= 2) Set("gpuBackend", value); } }
+    public string GpuBackendHint =>
+        "Automatic uses an NVIDIA RTX GPU (NVIDIA frame generation and super resolution) if there is one, otherwise the D3D11 path, " +
+        "with AMD frame generation on Radeon GPUs. Pick D3D11 to use AMD frame generation on a PC with both. Takes effect after a restart.";
 
     [RelayCommand]
     private void ForgetPassword() => _engine.Send("forgetPassword");

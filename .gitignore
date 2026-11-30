@@ -20,3 +20,6 @@ settings.json
 
 # macOS
 .DS_Store
+
+# macOS check build (scripts/macos-check.sh)
+/build-mac/

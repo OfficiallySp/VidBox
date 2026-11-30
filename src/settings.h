@@ -7,6 +7,11 @@ enum class VideoLayout { Fit = 0, Stretch = 1, Original = 2 };
 enum class FgTarget { MatchDisplay = 0, X2 = 1, X3 = 2, X4 = 3, Custom = 4 };
 enum class SrTarget { P1440 = 0, P2160 = 1, Window = 2 };
 enum class SourceMode { Kvm = 0, Capture = 1 };   // GLKVM over the network, or a local capture card
+// Which GPU path to use (gpu.h). Read once at startup.
+//   Auto:  NVIDIA with CUDA if there is one, else the D3D11 path (an AMD GPU first).
+//   Cuda:  NVIDIA only (fails without one).
+//   D3D11: the D3D11 path even with an NVIDIA GPU present (an AMD GPU first): AMD frame generation on a PC with both.
+enum class GpuBackendPref { Auto = 0, Cuda = 1, D3D11 = 2 };
 
 struct Settings {
   SourceMode mode = SourceMode::Kvm;
@@ -46,11 +51,14 @@ struct Settings {
   bool showStatsOverlay = false;
   bool toolbarCollapsed = false;
 
-  // Frame generation (NVIDIA VFG)
+  // GPU
+  GpuBackendPref gpuBackend = GpuBackendPref::Auto;
+
+  // Frame generation (NVIDIA VFG on the CUDA path, AMD FRC on the D3D11 path)
   bool fgEnabled = false;
   FgTarget fgTarget = FgTarget::MatchDisplay;
   int fgCustomFps = 120;
-  int fgQuality = 1;               // 0 Low, 1 Medium, 2 High
+  int fgQuality = 1;               // 0 Performance, 1 Balanced, 2 Quality
   int fgBufferMs = 4;              // jitter buffer on top of one source interval
   bool fgAdaptiveBuffer = true;
   float dupThreshold = 0.6f;       // mean abs luma difference (0..255) below which a frame is a duplicate

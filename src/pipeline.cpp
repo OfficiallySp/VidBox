@@ -6,6 +6,10 @@
 #include <cmath>
 
 bool Pipeline::Init(int cudaDevice, std::string* err) {
+  if (UsingD3D11()) {
+    if (!proc_.Init(err)) return false;
+    return decoder_.InitD3D11(&proc_, err);
+  }
   device_ = cudaDevice;
   cudaSetDevice(device_);
   if (cudaStreamCreate(&decStream_) != cudaSuccess) { if (err) *err = "cudaStreamCreate failed"; return false; }
@@ -31,6 +35,7 @@ void Pipeline::Shutdown() {
   hDiff_ = nullptr;
   if (decStream_) cudaStreamDestroy(decStream_);
   decStream_ = nullptr;
+  proc_.Shutdown();
 }
 
 void Pipeline::Reset() {
@@ -70,6 +75,10 @@ void Pipeline::UpdateSuperRes(int inW, int inH) {
     SetSrState({});
     return;
   }
+  if (!UsingCuda()) {  // VSR is part of NVIDIA's Video Effects SDK
+    SetSrState("Needs an NVIDIA RTX GPU");
+    return;
+  }
   int mode = kVsrModes[std::clamp(s.srMode, 0, kVsrModeCount - 1)].value;
   bool sameSize = kVsrModes[std::clamp(s.srMode, 0, kVsrModeCount - 1)].sameSize;
   int outH = inH;
@@ -104,12 +113,12 @@ void Pipeline::UpdateSuperRes(int inW, int inH) {
 }
 
 void Pipeline::OnPacket(const uint8_t* data, size_t len, bool keyframe, double arrival) {
-  cudaSetDevice(device_);
+  if (UsingCuda()) cudaSetDevice(device_);
   double t0 = NowSec();
   if (!decoder_.Decode(data, len, raw_)) return;
   {
     std::lock_guard<std::mutex> sl(statMu_);
-    decoderName_ = decoder_.HardwareAccelerated() ? "NVDEC" : "software";
+    decoderName_ = decoder_.HardwareName();
   }
   ProcessDecoded(keyframe, arrival, t0);
 }
@@ -121,7 +130,9 @@ bool Pipeline::ConvertRaw(const RawFrame& f, std::string* name) {
   if (f.format == RawFormat::MJPG) {
     if (!mjpeg_.IsOpen()) {
       std::string err;
-      if (!mjpeg_.Init(device_, decStream_, &err, VideoDecoder::Codec::Mjpeg)) {
+      bool ok = UsingD3D11() ? mjpeg_.InitD3D11(&proc_, &err, VideoDecoder::Codec::Mjpeg)
+                             : mjpeg_.Init(device_, decStream_, &err, VideoDecoder::Codec::Mjpeg);
+      if (!ok) {
         LogF("capture: %s", err.c_str());
         return false;
       }
@@ -136,6 +147,7 @@ bool Pipeline::ConvertRaw(const RawFrame& f, std::string* name) {
   cp.bt709 = f.bt709 >= 0 ? f.bt709 != 0 : h >= 720;
   int pitch = f.pitch < 0 ? -f.pitch : f.pitch;
   size_t need = f.size;
+  if (UsingD3D11()) return ConvertRawD3D11(f, cp, name);
   if (rawStageSize_ < need) {
     if (rawStage_) cudaFree(rawStage_);
     if (cudaMalloc(&rawStage_, need) != cudaSuccess) { rawStage_ = nullptr; rawStageSize_ = 0; return false; }
@@ -176,8 +188,64 @@ bool Pipeline::ConvertRaw(const RawFrame& f, std::string* name) {
   return true;
 }
 
+// D3D11 backend: the same layouts and size checks as the CUDA path above, converted by D3DProc.
+bool Pipeline::ConvertRawD3D11(const RawFrame& f, ColorParams cp, std::string* name) {
+  int w = f.width, h = f.height;
+  int pitch = f.pitch < 0 ? -f.pitch : f.pitch;
+  size_t ySize = size_t(pitch) * h;
+  D3DProc::HostFrame hf;
+  hf.width = w;
+  hf.height = h;
+  hf.data[0] = f.data;
+  hf.pitch[0] = pitch;
+  hf.rows[0] = h;
+  // Chroma rows (4:2:0), limited to what the buffer holds (an odd height may have a short last row).
+  auto chromaRows = [&](size_t offset, int rowBytes) {
+    size_t avail = f.size > offset ? f.size - offset : 0;
+    return int(std::min<size_t>(size_t((h + 1) / 2), rowBytes > 0 ? avail / size_t(rowBytes) : 0));
+  };
+  switch (f.format) {
+    case RawFormat::NV12:
+      if (f.size < size_t(pitch) * h * 3 / 2) return false;
+      hf.layout = D3DProc::Layout::NV12;
+      hf.data[1] = f.data + ySize;
+      hf.pitch[1] = pitch;
+      hf.rows[1] = chromaRows(ySize, pitch);
+      *name = "NV12 (GPU)";
+      break;
+    case RawFormat::I420: {
+      if (f.size < size_t(pitch) * h * 3 / 2) return false;
+      int cp2 = pitch / 2;
+      size_t uOff = ySize, vOff = uOff + size_t(cp2) * ((h + 1) / 2);
+      hf.layout = D3DProc::Layout::I420;
+      hf.data[1] = f.data + uOff;
+      hf.pitch[1] = cp2;
+      hf.rows[1] = chromaRows(uOff, cp2);
+      hf.data[2] = f.data + vOff;
+      hf.pitch[2] = cp2;
+      hf.rows[2] = chromaRows(vOff, cp2);
+      *name = "I420 (GPU)";
+      break;
+    }
+    case RawFormat::YUY2:
+    case RawFormat::UYVY:
+      if (f.size < ySize) return false;
+      hf.layout = f.format == RawFormat::UYVY ? D3DProc::Layout::UYVY : D3DProc::Layout::YUY2;
+      *name = f.format == RawFormat::UYVY ? "UYVY (GPU)" : "YUY2 (GPU)";
+      break;
+    case RawFormat::RGB32:
+      if (f.size < ySize) return false;
+      hf.layout = f.pitch < 0 ? D3DProc::Layout::BGRXBottomUp : D3DProc::Layout::BGRX;
+      *name = "RGB32 (GPU)";
+      break;
+    default:
+      return false;
+  }
+  return proc_.ConvertHost(hf, cp, raw_);
+}
+
 void Pipeline::OnRawFrame(const RawFrame& f, double arrival) {
-  cudaSetDevice(device_);
+  if (UsingCuda()) cudaSetDevice(device_);
   double t0 = NowSec();
   std::string name;
   if (!ConvertRaw(f, &name)) return;
@@ -209,11 +277,19 @@ void Pipeline::ProcessDecoded(bool keyframe, double arrival, double t0) {
   const Settings& s = GetSettings();
   bool sizeChanged = !lastRawValid_ || lastRaw_.width != raw_.width || lastRaw_.height != raw_.height;
   if (s.dupDetection && !sizeChanged) {
-    int samples = LaunchFrameDiff(raw_, lastRaw_, dDiff_, decStream_);
-    cudaMemcpyAsync(hDiff_, dDiff_, sizeof(unsigned long long) * 2, cudaMemcpyDeviceToHost, decStream_);
-    cudaStreamSynchronize(decStream_);
-    double mean = samples ? double(hDiff_[0]) / samples : 0.0;
-    double changed = samples ? double(hDiff_[1]) / samples : 0.0;
+    int samples;
+    unsigned long long sums[2];
+    if (UsingD3D11()) {
+      samples = proc_.FrameDiff(raw_, lastRaw_, sums);
+    } else {
+      samples = LaunchFrameDiff(raw_, lastRaw_, dDiff_, decStream_);
+      cudaMemcpyAsync(hDiff_, dDiff_, sizeof(unsigned long long) * 2, cudaMemcpyDeviceToHost, decStream_);
+      cudaStreamSynchronize(decStream_);
+      sums[0] = hDiff_[0];
+      sums[1] = hDiff_[1];
+    }
+    double mean = samples ? double(sums[0]) / samples : 0.0;
+    double changed = samples ? double(sums[1]) / samples : 0.0;
     lastDiff_ = float(mean);
     // Keyframes of a repeated picture are re-quantized, so allow them a little more difference.
     double thr = keyframe ? s.dupThreshold * 2.0 : s.dupThreshold;
@@ -248,10 +324,16 @@ void Pipeline::ProcessDecoded(bool keyframe, double arrival, double t0) {
     if (dst.width != lastRaw_.width || dst.height != lastRaw_.height) {
       if (!dst.Alloc(lastRaw_.width, lastRaw_.height)) return;
     }
-    cudaMemcpy2DAsync(dst.ptr, dst.pitch, lastRaw_.ptr, lastRaw_.pitch, size_t(dst.width) * 4, dst.height,
-                      cudaMemcpyDeviceToDevice, decStream_);
+    if (UsingD3D11()) {
+      proc_.Copy(lastRaw_, dst);
+    } else {
+      cudaMemcpy2DAsync(dst.ptr, dst.pitch, lastRaw_.ptr, lastRaw_.pitch, size_t(dst.width) * 4, dst.height,
+                        cudaMemcpyDeviceToDevice, decStream_);
+    }
   }
-  cudaStreamSynchronize(decStream_);
+  // CUDA: the slot must be complete before the renderer can see it. D3D11 needs no wait: there is one immediate
+  // context, so the renderer's reads are queued after this copy.
+  if (UsingCuda()) cudaStreamSynchronize(decStream_);
   {
     std::lock_guard<std::mutex> sl(statMu_);
     if (srOk) srMs_.Add((NowSec() - t2) * 1000, 0.05);

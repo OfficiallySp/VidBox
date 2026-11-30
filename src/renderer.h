@@ -20,7 +20,8 @@ class Renderer {
   HRESULT Present(bool vsync);  // DXGI_STATUS_OCCLUDED when nothing is visible
   HANDLE FrameWaitHandle() const { return frameWait_; }  // what WaitForNextFrame waits on
 
-  // Copies a CUDA image into the display texture (recreating it on size change).
+  // Copies an image into the display texture (recreating it on size change). CUDA: through CUDA/D3D interop on
+  // `stream`. D3D11: a GPU copy (stream unused).
   bool UploadVideo(const GpuImage& img, cudaStream_t stream);
   ID3D11ShaderResourceView* VideoSrv() const { return videoSrv_; }
   int VideoWidth() const { return videoW_; }
@@ -32,7 +33,8 @@ class Renderer {
 
   ID3D11Device* Device() const { return device_; }
   ID3D11DeviceContext* Context() const { return context_; }
-  int CudaDevice() const { return cudaDevice_; }
+  int CudaDevice() const { return cudaDevice_; }  // -1 on the D3D11 backend
+  unsigned VendorId() const { return vendorId_; }  // PCI vendor: 0x10DE NVIDIA, 0x1002 AMD, 0x8086 Intel
   const std::wstring& AdapterName() const { return adapterName_; }
   bool TearingSupported() const { return tearing_; }
   // Refresh rate of the monitor the window is on (Hz).
@@ -42,6 +44,7 @@ class Renderer {
   void CreateRenderTarget();
   void CleanupRenderTarget();
   bool EnsureVideoTexture(int w, int h);
+  bool CreateDevice(IDXGIAdapter1* adapter, bool cuda, std::string* why);
   bool EnsureBlit();
 
   HWND hwnd_ = nullptr;
@@ -53,6 +56,7 @@ class Renderer {
   ID3D11RenderTargetView* rtv_ = nullptr;
   bool tearing_ = false;
   int cudaDevice_ = 0;
+  unsigned vendorId_ = 0;
   std::wstring adapterName_;
 
   ID3D11Texture2D* videoTex_ = nullptr;

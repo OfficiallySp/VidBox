@@ -1,7 +1,9 @@
 // Host-independent VidBox logic: source control, frame generation pacing, input forwarding and the test modes.
 // Run by VidBoxCore.dll (vidbox_api.cpp).
+#include "amdfg.h"
 #include "app.h"
 #include "common.h"
+#include "d3dproc.h"
 #include "input.h"
 
 #include <windowsx.h>
@@ -9,6 +11,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <vector>
 
 // ------------------------------------------------------------------ App actions
 
@@ -217,8 +221,16 @@ void App::SendKeyCombo(std::initializer_list<const char*> keys) {
 
 // ------------------------------------------------------------------ Frame generation presentation
 
+// CUDA: wait for the copies on the render stream. D3D11: nothing to wait for (one immediate context runs everything in
+// order, so the pipeline can't overwrite a slot before the copies queued from it).
+static void SyncRender(App& app) {
+  if (UsingCuda()) cudaStreamSynchronize(app.renderStream);
+}
+
+// Starts (asynchronously) the frame generator for the active backend: NVIDIA VFG on CUDA, AMD FRC on D3D11.
 static void EnsureFrameGen(App& app, int w, int h) {
   Settings& s = GetSettings();
+  const char* vendor = UsingCuda() ? "NVIDIA" : "AMD";
   if (app.fgPending.valid() && app.fgPending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     auto fg = app.fgPending.get();
     if (fg && fg->Ready()) {
@@ -226,11 +238,19 @@ static void EnsureFrameGen(App& app, int w, int h) {
       app.pstats.fgState = "Active";
     } else {
       memcpy(app.fgFailKey, app.fgPendingKey, sizeof(app.fgFailKey));
-      app.pstats.fgState = "Could not start NVIDIA frame generation (see %APPDATA%\\VidBox\\vidbox.log)";
+      app.pstats.fgState = std::string("Could not start ") + vendor +
+                           " frame generation (see %APPDATA%\\VidBox\\vidbox.log)";
     }
   }
   int q = std::clamp(s.fgQuality, 0, 2);
   int key[3] = {w, h, q};
+  if (app.fg && !app.fg->Ready()) {
+    // AMD FRC stopped returning frames: show real frames, and don't retry with the same settings.
+    app.fg.reset();
+    memcpy(app.fgFailKey, key, sizeof(key));
+    app.pstats.fgState = "Could not run AMD frame generation (see %APPDATA%\\VidBox\\vidbox.log)";
+  }
+  app.pstats.fgName = app.fg ? app.fg->Name() : "";
   if (app.fg && app.fg->Width() == w && app.fg->Height() == h && app.fg->Quality() == q) {
     app.pstats.fgState = "Active";
     return;
@@ -238,17 +258,38 @@ static void EnsureFrameGen(App& app, int w, int h) {
   if (memcmp(key, app.fgFailKey, sizeof(key)) == 0) return;
   if (app.fgPending.valid()) return;
   app.fg.reset();
+  app.pstats.fgName.clear();
   memcpy(app.fgPendingKey, key, sizeof(key));
+
+  if (UsingD3D11()) {
+    if (!AmfInitLibrary()) {
+      memcpy(app.fgFailKey, key, sizeof(key));
+      app.pstats.fgState = "Could not start frame generation: " + AmfStatus() + ".";
+      return;
+    }
+    app.pstats.fgState = "Preparing AMD frame generation...";
+    app.fgPending = std::async(std::launch::async, [=]() -> std::unique_ptr<FrameGenerator> {
+      auto fg = std::make_unique<AmdFrameGen>();
+      std::string err;
+      if (!fg->Init(w, h, q, &err)) {
+        LogF("frame generation init failed: %s", err.c_str());
+        return nullptr;
+      }
+      return fg;
+    });
+    return;
+  }
+
   app.pstats.fgState = "Preparing frame generation (the first run can take a minute)...";
   int dev = app.renderer.CudaDevice();
   cudaStream_t stream = app.renderStream;
-  app.fgPending = std::async(std::launch::async, [=]() {
+  app.fgPending = std::async(std::launch::async, [=]() -> std::unique_ptr<FrameGenerator> {
     cudaSetDevice(dev);
     auto fg = std::make_unique<FrameGen>();
     std::string err;
     if (!fg->Init(w, h, q, stream, &err)) {
       LogF("frame generation init failed: %s", err.c_str());
-      return std::unique_ptr<FrameGen>();
+      return nullptr;
     }
     return fg;
   });
@@ -263,7 +304,15 @@ static void UpdateVideo(App& app) {
   ps.outputFps = app.outRate.Rate(now);
   ps.fgMs = app.fgMs.value;
 
-  if (!s.fgEnabled) {
+  // On the D3D11 path, frame generation needs AMD's runtime. Without it (Intel, or NVIDIA forced onto D3D11), an
+  // enabled setting carried over from another PC would only add the pacing delay, so present as if it were off.
+  bool fgPossible = !UsingD3D11() || AmfInitLibrary();
+  if (s.fgEnabled && !fgPossible) {
+    ps.fgState = "Could not start frame generation: " + AmfStatus() + ".";
+    ps.fgName.clear();
+  }
+
+  if (!s.fgEnabled || !fgPossible) {
     // Lowest latency: always show the newest decoded frame.
     ps.addedLatencyMs = 0;
     ps.multiplier = 1;
@@ -272,7 +321,7 @@ static void UpdateVideo(App& app) {
     if (app.pipeline.PickLatest(&f)) {
       if (f.id != app.shownA || app.shownStep != -1) {
         if (app.renderer.UploadVideo(app.pipeline.SlotImage(f.slot), app.renderStream)) {
-          cudaStreamSynchronize(app.renderStream);
+          SyncRender(app);
           app.shownA = f.id;
           app.shownB = 0;
           app.shownStep = -1;
@@ -301,6 +350,8 @@ static void UpdateVideo(App& app) {
     case FgTarget::X4: M = 4; break;
     case FgTarget::Custom: M = std::clamp(int(std::lround(s.fgCustomFps * interval)), 1, 8); break;
   }
+  // AMD FRC only makes the midpoint: one generated frame per real one, whatever the target.
+  if (UsingD3D11()) M = 2;
   ps.multiplier = M ? M : std::max(1, int(std::lround(interval * ps.refreshHz)));
 
   if (s.fgAdaptiveBuffer) {
@@ -361,10 +412,11 @@ static void UpdateVideo(App& app) {
   bool ok = false;
   if (generate) {
     double g0 = NowSec();
-    const GpuImage* out = app.fg->Run(app.pipeline.SlotImage(p.a.slot), app.pipeline.SlotImage(p.b.slot), tq, false);
+    const GpuImage* out =
+        app.fg->Run(app.pipeline.SlotImage(p.a.slot), p.a.id, app.pipeline.SlotImage(p.b.slot), p.b.id, tq);
     if (out) {
       ok = app.renderer.UploadVideo(*out, app.renderStream);
-      cudaStreamSynchronize(app.renderStream);
+      SyncRender(app);
       app.fgMs.Add((NowSec() - g0) * 1000, 0.05);
     }
     if (!ok) {  // fall back to the nearest real frame
@@ -375,7 +427,7 @@ static void UpdateVideo(App& app) {
   }
   if (!ok && real) {
     ok = app.renderer.UploadVideo(*real, app.renderStream);
-    cudaStreamSynchronize(app.renderStream);
+    SyncRender(app);
   }
   if (ok) {
     app.shownA = keyA;
@@ -666,7 +718,144 @@ void App::Shutdown() {
 
 // ------------------------------------------------------------------ Self test (no KVM needed)
 
+// D3D11 backend: checks the compute shaders against known values, then AMD frame generation if AMF is present.
+// Returns 0 if everything passed, 1 on a failure, 2 if the conversions passed but there is no AMD frame generation.
+static int RunSelfTestD3D11(App& app) {
+  LogF("=== self test (D3D11 backend, %s) ===", Narrow(app.renderer.AdapterName()).c_str());
+  int failures = 0;
+  D3DProc proc;
+  std::string err;
+  if (!proc.Init(&err)) {
+    LogF("selftest: D3D11 compute shaders FAILED: %s", err.c_str());
+    return 1;
+  }
+  auto expect = [&](const char* what, const GpuImage& img, int x, int y, int r, int g, int b) {
+    uint8_t px[4] = {};
+    bool read = proc.ReadPixel(img, x, y, px);
+    bool ok = read && std::abs(px[0] - r) <= 2 && std::abs(px[1] - g) <= 2 && std::abs(px[2] - b) <= 2;
+    LogF("selftest: %-34s %s (got %u,%u,%u, want %d,%d,%d)", what, ok ? "ok" : "FAILED", px[0], px[1], px[2], r, g, b);
+    if (!ok) ++failures;
+  };
+
+  // NV12, limited range: left half white (Y 235), right half black (Y 16), neutral chroma.
+  {
+    const int W = 64, H = 32;
+    std::vector<uint8_t> buf(size_t(W) * H * 3 / 2, 128);
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x) buf[size_t(y) * W + x] = x < W / 2 ? 235 : 16;
+    D3DProc::HostFrame f;
+    f.layout = D3DProc::Layout::NV12;
+    f.width = W;
+    f.height = H;
+    f.data[0] = buf.data();
+    f.pitch[0] = W;
+    f.rows[0] = H;
+    f.data[1] = buf.data() + size_t(W) * H;
+    f.pitch[1] = W;
+    f.rows[1] = H / 2;
+    GpuImage img;
+    if (!proc.ConvertHost(f, ColorParams{true, false}, img)) { LogF("selftest: NV12 convert FAILED"); ++failures; }
+    else {
+      expect("NV12 limited white", img, 4, 4, 255, 255, 255);
+      expect("NV12 limited black", img, W - 4, 4, 0, 0, 0);
+    }
+    img.Free();
+  }
+  // YUY2, BT.709 limited range red (Y 63, Cb 102, Cr 240).
+  {
+    const int W = 16, H = 8;
+    std::vector<uint8_t> buf(size_t(W) * 2 * H);
+    for (size_t i = 0; i < buf.size(); i += 4) { buf[i] = 63; buf[i + 1] = 102; buf[i + 2] = 63; buf[i + 3] = 240; }
+    D3DProc::HostFrame f;
+    f.layout = D3DProc::Layout::YUY2;
+    f.width = W;
+    f.height = H;
+    f.data[0] = buf.data();
+    f.pitch[0] = W * 2;
+    f.rows[0] = H;
+    GpuImage img;
+    if (!proc.ConvertHost(f, ColorParams{true, false}, img)) { LogF("selftest: YUY2 convert FAILED"); ++failures; }
+    else expect("YUY2 BT.709 red", img, 5, 3, 255, 1, 0);
+    img.Free();
+  }
+  // Bottom-up BGRX: the first row in memory is the bottom of the picture.
+  {
+    const int W = 8, H = 4;
+    std::vector<uint8_t> buf(size_t(W) * 4 * H, 0);
+    for (int x = 0; x < W; ++x) { buf[size_t(x) * 4 + 0] = 255; buf[size_t(x) * 4 + 3] = 255; }  // memory row 0: blue
+    D3DProc::HostFrame f;
+    f.layout = D3DProc::Layout::BGRXBottomUp;
+    f.width = W;
+    f.height = H;
+    f.data[0] = buf.data();
+    f.pitch[0] = W * 4;
+    f.rows[0] = H;
+    GpuImage img;
+    if (!proc.ConvertHost(f, ColorParams{}, img)) { LogF("selftest: BGRX convert FAILED"); ++failures; }
+    else {
+      expect("BGRX bottom-up (bottom row blue)", img, 2, H - 1, 0, 0, 255);
+      expect("BGRX bottom-up (top row black)", img, 2, 0, 0, 0, 0);
+    }
+    img.Free();
+  }
+
+  // Repeated-frame detection: identical images, then 40 vs 200 (a luma difference of 160 everywhere).
+  const int W = 1920, H = 1080;
+  GpuImage a, b;
+  if (!a.Alloc(W, H) || !b.Alloc(W, H) || !proc.Fill(a, 40) || !proc.Fill(b, 200)) {
+    LogF("selftest: could not allocate test images");
+    return 1;
+  }
+  {
+    unsigned long long r[2];
+    int n = proc.FrameDiff(a, a, r);
+    bool same = n > 0 && r[0] == 0 && r[1] == 0;
+    n = proc.FrameDiff(a, b, r);
+    bool diff = n > 0 && r[0] == 160ull * unsigned(n) && r[1] == unsigned(n);
+    LogF("selftest: frame difference                 %s (%d samples, sum %llu, changed %llu)",
+         same && diff ? "ok" : "FAILED", n, r[0], r[1]);
+    if (!same || !diff) ++failures;
+  }
+  LogF("selftest: D3D11VA decoding                 %s",
+       proc.Nv12Supported() ? "available" : "unavailable (NV12 textures can't be read by shaders)");
+
+  // AMD frame generation.
+  bool amf = AmfInitLibrary();
+  LogF("selftest: %s", AmfStatus().c_str());
+  for (int q = 0; amf && q <= 2; ++q) {
+    AmdFrameGen fg;
+    double t0 = NowSec();
+    if (!fg.Init(W, H, q, &err)) {
+      LogF("selftest: AMD FRC q%d init FAILED: %s", q, err.c_str());
+      ++failures;
+      continue;
+    }
+    LogF("selftest: AMD FRC q%d init %.0f ms", q, (NowSec() - t0) * 1000);
+    // Consecutive frames as the presentation loop feeds them: frame k (id k + 1) is a for even k, b for odd k, and
+    // each run interpolates frame k -> k + 1. The first 5 runs are a warm-up.
+    const int warmup = 5, N = 60;
+    const GpuImage* out = nullptr;
+    int produced = 0;
+    for (int k = 0; k < warmup + N; ++k) {
+      if (k == warmup) t0 = NowSec();
+      out = fg.Run(k & 1 ? b : a, uint64_t(k) + 1, k & 1 ? a : b, uint64_t(k) + 2, 0.5f);
+      if (out && k >= warmup) ++produced;
+    }
+    uint8_t px[4] = {};
+    if (out) proc.ReadPixel(*out, W / 2, H / 2, px);  // also waits for the GPU
+    double ms = (NowSec() - t0) * 1000 / N;
+    LogF("selftest: AMD FRC q%d 1080p: %.2f ms/frame (max %.0f fps), %d/%d generated, mid pixel %u,%u,%u", q, ms,
+         1000 / ms, produced, N, px[0], px[1], px[2]);
+    if (produced < N) ++failures;
+  }
+  a.Free();
+  b.Free();
+  LogF("=== self test done, %d failure(s)%s ===", failures, amf ? "" : ", no AMD frame generation on this GPU");
+  return failures ? 1 : amf ? 0 : 2;
+}
+
 int RunSelfTest(App& app) {
+  if (UsingD3D11()) return RunSelfTestD3D11(app);
   LogF("=== self test ===");
   int dev = app.renderer.CudaDevice();
   cudaSetDevice(dev);

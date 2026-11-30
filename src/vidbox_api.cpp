@@ -5,6 +5,7 @@
 
 #include <windows.h>
 
+#include "amdfg.h"
 #include "app.h"
 #include "common.h"
 
@@ -100,10 +101,21 @@ json BuildState(App& app) {
   j["toast"] = app.toast;
 
   j["gpu"] = Narrow(app.renderer.AdapterName());
+  unsigned vendor = app.renderer.VendorId();
+  j["gpuVendor"] = vendor == 0x10DE ? "nvidia" : vendor == 0x1002 ? "amd" : vendor == 0x8086 ? "intel" : "other";
+  j["gpuBackend"] = BackendName(ActiveBackend());  // "cuda" | "d3d11" | "" (no GPU)
   j["tearingSupported"] = app.renderer.TearingSupported();
-  bool vfx = VfxInitLibrary(nullptr);
+  // NVIDIA's Video Effects SDK only runs on the CUDA backend.
+  bool vfx = UsingCuda() && VfxInitLibrary(nullptr);
   j["vfxAvailable"] = vfx;
   j["vfxSdkDir"] = vfx ? VfxSdkDir() : std::string();
+  // Frame generation: NVIDIA VFG (CUDA backend, any rate) or AMD FRC (D3D11 backend, 2x).
+  bool amf = UsingD3D11() && AmfInitLibrary();
+  j["frameGen"] = {{"provider", UsingCuda() ? "nvidia" : UsingD3D11() ? "amd" : ""},
+                   {"available", vfx || amf},
+                   {"fixedMultiplier", UsingD3D11() ? 2 : 0},
+                   {"status", UsingCuda() ? (vfx ? "NVIDIA Video Effects SDK " + VfxSdkDir() : "NVIDIA Video Effects SDK not found")
+                              : UsingD3D11() ? AmfStatus() : std::string()}};
   json modes = json::array();
   for (int i = 0; i < kVsrModeCount; ++i) modes.push_back(kVsrModes[i].name);
   j["vsrModes"] = modes;
@@ -190,7 +202,7 @@ json BuildState(App& app) {
   j["present"] = {{"outputFps", ps.outputFps},     {"fgMs", ps.fgMs},
                   {"addedLatencyMs", ps.addedLatencyMs}, {"refreshHz", ps.refreshHz},
                   {"multiplier", ps.multiplier},   {"starvations", ps.starvations},
-                  {"extraBufferMs", ps.extraBufferMs}, {"fgState", ps.fgState}};
+                  {"extraBufferMs", ps.extraBufferMs}, {"fgState", ps.fgState}, {"fgName", ps.fgName}};
   return j;
 }
 
@@ -232,6 +244,7 @@ void SetSettings(App& app, const json& values) {
     app.shownStep = -2;
   }
   if (changed("mouseEnabled") && !s.mouseEnabled) app.ReleaseAllInput();
+  if (changed("gpuBackend")) app.Toast("Restart VidBox to switch the GPU path", 5.0);
 }
 
 void CopyField(char* dst, size_t cap, const std::string& v) {
@@ -389,6 +402,19 @@ void WaitPumping(Engine* e, HANDLE h, DWORD ms) {
   }
 }
 
+// After Renderer::Init: the render stream (CUDA backend) and the frame generation runtime for the backend.
+void InitGpuWork(App& app) {
+  if (UsingCuda()) {
+    cudaSetDevice(app.renderer.CudaDevice());
+    cudaStreamCreate(&app.renderStream);
+    if (!VfxInitLibrary(nullptr)) LogF("NVIDIA VFX SDK unavailable: frame generation and super resolution disabled");
+  } else {
+    // D3D11 backend (AMD, Intel, or NVIDIA without CUDA): AMD frame generation if the AMD runtime is installed.
+    if (!AmfInitLibrary()) LogF("%s: frame generation disabled", AmfStatus().c_str());
+    LogF("NVIDIA super resolution is not available on the D3D11 backend");
+  }
+}
+
 void FinishStart(Engine* e, int result) {
   std::lock_guard<std::mutex> l(e->startMu);
   e->started = true;
@@ -428,11 +454,9 @@ void EngineThread(Engine* e) {
   }
   SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app.get()));
   e->hwnd = hwnd;
-  cudaSetDevice(app->renderer.CudaDevice());
-  cudaStreamCreate(&app->renderStream);
+  InitGpuWork(*app);
   if (app->pipeline.Init(app->renderer.CudaDevice(), &err)) app->pipelineReady = true;
   else app->fatalError = "Video decoder failed to start: " + err;
-  if (!VfxInitLibrary(nullptr)) LogF("NVIDIA VFX SDK unavailable: frame generation and super resolution disabled");
 
   CopyField(app->host, sizeof(app->host), s.host);
   CopyField(app->user, sizeof(app->user), s.user);
@@ -630,11 +654,9 @@ VB_API int vb_run_test(const char* name) {
     if (!hwnd || !app->renderer.Init(hwnd, &err)) {
       LogF("%s: renderer failed: %s", test.c_str(), err.c_str());
     } else {
-      cudaSetDevice(app->renderer.CudaDevice());
-      cudaStreamCreate(&app->renderStream);
+      InitGpuWork(*app);
       if (app->pipeline.Init(app->renderer.CudaDevice(), &err)) app->pipelineReady = true;
       else LogF("%s: video decoder failed to start: %s", test.c_str(), err.c_str());
-      if (!VfxInitLibrary(nullptr)) LogF("NVIDIA VFX SDK unavailable: frame generation and super resolution disabled");
       rc = test == "selftest" ? RunSelfTest(*app) : test == "capture-test" ? RunCaptureTest(*app) : RunKvmAudioTest(*app);
       app->Shutdown();
       app->renderer.Shutdown();

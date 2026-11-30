@@ -1,6 +1,9 @@
 #include "renderer.h"
 #include "common.h"
 
+#include "settings.h"
+
+#include <d3d10.h>  // ID3D10Multithread
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
@@ -13,45 +16,96 @@ static void SafeRelease(T*& p) {
   if (p) { p->Release(); p = nullptr; }
 }
 
+// Creates the device on `adapter` for one backend. CUDA: the NVIDIA path (fails if CUDA can't use the adapter).
+// D3D11: also enables video decoding (D3D11VA) and multithread protection (several threads share the context).
+bool Renderer::CreateDevice(IDXGIAdapter1* adapter, bool cuda, std::string* why) {
+  DXGI_ADAPTER_DESC1 desc;
+  adapter->GetDesc1(&desc);
+  std::string name = Narrow(desc.Description);
+  D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+  UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+  if (!cuda) flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+  HRESULT hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, 2, D3D11_SDK_VERSION,
+                                 &device_, nullptr, &context_);
+  if (FAILED(hr) && (flags & D3D11_CREATE_DEVICE_VIDEO_SUPPORT)) {
+    LogF("renderer: no D3D11 video support on %s; decoding in software", name.c_str());
+    flags &= ~UINT(D3D11_CREATE_DEVICE_VIDEO_SUPPORT);
+    hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, 2, D3D11_SDK_VERSION, &device_,
+                           nullptr, &context_);
+  }
+  if (FAILED(hr)) {
+    *why = "D3D11CreateDevice failed on " + name;
+    return false;
+  }
+  if (cuda) {
+    if (cudaD3D11GetDevice(&cudaDevice_, adapter) != cudaSuccess) {
+      *why = "CUDA is not available on " + name + " (driver too old?)";
+      SafeRelease(context_);
+      SafeRelease(device_);
+      return false;
+    }
+    cudaSetDevice(cudaDevice_);
+    // FFmpeg's NVDEC shares this primary context and requires blocking-sync scheduling flags.
+    cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
+    cudaFree(nullptr);  // create the primary context now
+    SetCudaBackend();
+  } else {
+    // Every user of the immediate context holds GpuLock; this also covers any access from AMF's own threads.
+    ID3D10Multithread* mt = nullptr;
+    if (SUCCEEDED(device_->QueryInterface(__uuidof(ID3D10Multithread), reinterpret_cast<void**>(&mt)))) {
+      mt->SetMultithreadProtected(TRUE);
+      mt->Release();
+    }
+    cudaDevice_ = -1;
+    SetD3D11Backend(device_, context_);
+  }
+  adapterName_ = desc.Description;
+  vendorId_ = desc.VendorId;
+  return true;
+}
+
 bool Renderer::Init(HWND hwnd, std::string* err) {
   hwnd_ = hwnd;
+  ClearBackend();
   if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_)))) { if (err) *err = "CreateDXGIFactory2 failed"; return false; }
 
-  // Pick the NVIDIA GPU explicitly (the monitor may be attached to another card).
-  IDXGIAdapter1* chosen = nullptr;
+  // Pick the GPU explicitly (the monitor may be attached to another card): an NVIDIA GPU for the CUDA path, else an
+  // AMD GPU (frame generation with AMF), else any other hardware GPU for the D3D11 path.
+  IDXGIAdapter1 *nvidia = nullptr, *amd = nullptr, *other = nullptr;
   for (UINT i = 0;; ++i) {
     IDXGIAdapter1* a = nullptr;
     if (factory_->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) != S_OK) break;
     DXGI_ADAPTER_DESC1 d;
     a->GetDesc1(&d);
     LogF("adapter %u: %s (vendor %04x)", i, Narrow(d.Description).c_str(), d.VendorId);
-    if (!chosen && d.VendorId == 0x10DE && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) { chosen = a; continue; }
-    a->Release();
+    IDXGIAdapter1** slot = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ? nullptr
+                           : d.VendorId == 0x10DE                ? &nvidia
+                           : d.VendorId == 0x1002                ? &amd
+                                                                 : &other;
+    if (slot && !*slot) *slot = a;
+    else a->Release();
   }
-  if (!chosen) {
-    if (err) *err = "No NVIDIA GPU found. VidBox needs an RTX 40 or 50 series card for frame generation.";
+
+  GpuBackendPref pref = GetSettings().gpuBackend;
+  std::string why;
+  bool ok = false;
+  if (nvidia && pref != GpuBackendPref::D3D11) ok = CreateDevice(nvidia, true, &why);
+  if (!ok && pref != GpuBackendPref::Cuda) {
+    if (!why.empty()) LogF("renderer: %s; using the D3D11 path", why.c_str());
+    for (IDXGIAdapter1* a : {amd, other, nvidia})
+      if (a && !ok) ok = CreateDevice(a, false, &why);
+  }
+  for (IDXGIAdapter1* a : {nvidia, amd, other})
+    if (a) a->Release();
+  if (!ok) {
+    if (err) {
+      if (pref == GpuBackendPref::Cuda)
+        *err = nvidia ? why : "No NVIDIA GPU found. Set the GPU path to Automatic to use another GPU.";
+      else
+        *err = why.empty() ? "No GPU with Direct3D 11 found." : why;
+    }
     return false;
   }
-  DXGI_ADAPTER_DESC1 desc;
-  chosen->GetDesc1(&desc);
-  adapterName_ = desc.Description;
-
-  D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-  UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-  HRESULT hr = D3D11CreateDevice(chosen, D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, 2, D3D11_SDK_VERSION,
-                                 &device_, nullptr, &context_);
-  if (FAILED(hr)) { chosen->Release(); if (err) *err = "D3D11CreateDevice failed"; return false; }
-
-  if (cudaD3D11GetDevice(&cudaDevice_, chosen) != cudaSuccess) {
-    chosen->Release();
-    if (err) *err = "CUDA is not available on " + Narrow(adapterName_) + " (driver too old?)";
-    return false;
-  }
-  chosen->Release();
-  cudaSetDevice(cudaDevice_);
-  // FFmpeg's NVDEC shares this primary context and requires blocking-sync scheduling flags.
-  cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
-  cudaFree(nullptr);  // create the primary context now
 
   BOOL allowTearing = FALSE;
   factory_->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing));
@@ -67,7 +121,7 @@ bool Renderer::Init(HWND hwnd, std::string* err) {
   sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
   sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
   IDXGISwapChain1* sc1 = nullptr;
-  hr = factory_->CreateSwapChainForHwnd(device_, hwnd, &sd, nullptr, nullptr, &sc1);
+  HRESULT hr = factory_->CreateSwapChainForHwnd(device_, hwnd, &sd, nullptr, nullptr, &sc1);
   if (FAILED(hr)) { if (err) *err = "CreateSwapChainForHwnd failed"; return false; }
   sc1->QueryInterface(IID_PPV_ARGS(&swap_));
   sc1->Release();
@@ -75,7 +129,8 @@ bool Renderer::Init(HWND hwnd, std::string* err) {
   swap_->SetMaximumFrameLatency(1);
   frameWait_ = swap_->GetFrameLatencyWaitableObject();
   CreateRenderTarget();
-  LogF("renderer: %s, CUDA device %d, tearing %d", Narrow(adapterName_).c_str(), cudaDevice_, int(tearing_));
+  LogF("renderer: %s, %s backend, CUDA device %d, tearing %d", Narrow(adapterName_).c_str(),
+       BackendName(ActiveBackend()), cudaDevice_, int(tearing_));
   return true;
 }
 
@@ -92,6 +147,7 @@ void Renderer::Shutdown() {
   SafeRelease(context_);
   SafeRelease(device_);
   SafeRelease(factory_);
+  ClearBackend();
 }
 
 void Renderer::CreateRenderTarget() {
@@ -107,6 +163,7 @@ void Renderer::CleanupRenderTarget() { SafeRelease(rtv_); }
 
 void Renderer::Resize(int w, int h) {
   if (!swap_ || w <= 0 || h <= 0) return;
+  GpuLock lock;
   CleanupRenderTarget();
   context_->ClearState();
   context_->Flush();
@@ -121,6 +178,7 @@ void Renderer::WaitForNextFrame() {
 }
 
 void Renderer::BeginFrame(float r, float g, float b) {
+  GpuLock lock;
   const float c[4] = {r, g, b, 1.0f};
   context_->OMSetRenderTargets(1, &rtv_, nullptr);
   context_->ClearRenderTargetView(rtv_, c);
@@ -129,6 +187,7 @@ void Renderer::BeginFrame(float r, float g, float b) {
 HRESULT Renderer::Present(bool vsync) {
   UINT flags = 0;
   if (!vsync && tearing_) flags |= DXGI_PRESENT_ALLOW_TEARING;
+  GpuLock lock;
   return swap_->Present(vsync ? 1 : 0, flags);
 }
 
@@ -148,6 +207,11 @@ bool Renderer::EnsureVideoTexture(int w, int h) {
   td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
   if (FAILED(device_->CreateTexture2D(&td, nullptr, &videoTex_))) return false;
   device_->CreateShaderResourceView(videoTex_, nullptr, &videoSrv_);
+  if (UsingD3D11()) {  // filled with CopyResource, no CUDA interop
+    videoW_ = w;
+    videoH_ = h;
+    return true;
+  }
   if (cudaGraphicsD3D11RegisterResource(&videoRes_, videoTex_, cudaGraphicsRegisterFlagsNone) != cudaSuccess) {
     LogF("renderer: cudaGraphicsD3D11RegisterResource failed");
     return false;
@@ -160,6 +224,13 @@ bool Renderer::EnsureVideoTexture(int w, int h) {
 
 bool Renderer::UploadVideo(const GpuImage& img, cudaStream_t stream) {
   if (!img.Valid() || !EnsureVideoTexture(img.width, img.height)) return false;
+  if (UsingD3D11()) {
+    if (!img.tex) return false;
+    GpuLock lock;
+    context_->CopyResource(videoTex_, img.tex);
+    hasVideo_ = true;
+    return true;
+  }
   if (cudaGraphicsMapResources(1, &videoRes_, stream) != cudaSuccess) return false;
   cudaArray_t arr = nullptr;
   cudaGraphicsSubResourceGetMappedArray(&arr, videoRes_, 0, 0);
@@ -191,7 +262,7 @@ double Renderer::RefreshRate() {
 // Scaling is a Catmull-Rom (bicubic) filter. When shrinking, the filter is widened by the shrink factor so every
 // source pixel contributes (plain bilinear skips pixels and makes text jagged); at 1:1 it returns the exact pixels;
 // when enlarging it stays sharper than bilinear.
-static const char kBlitHlsl[] = R"(
+static const char kBlitHlsl[] = R"HLSL(
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 V vs(uint id : SV_VertexID) {
   V o;
@@ -229,7 +300,8 @@ float4 ps(V i) : SV_Target {
   }
   return float4(saturate(acc / wsum), 1);
 }
-)";
+)HLSL";
+// shader-check: vert vs frag ps
 
 bool Renderer::EnsureBlit() {
   if (blitVs_ && blitPs_ && blitCb_) return true;
@@ -268,6 +340,7 @@ void Renderer::DrawVideo(float x0, float y0, float x1, float y1) {
   // Whole pixels, so a 1:1 video lands exactly on the screen's pixels instead of half a pixel off (blurred).
   x0 = std::round(x0); y0 = std::round(y0); x1 = std::round(x1); y1 = std::round(y1);
   if (!hasVideo_ || !videoSrv_ || x1 <= x0 || y1 <= y0 || videoW_ <= 0 || videoH_ <= 0 || !EnsureBlit()) return;
+  GpuLock lock;
   D3D11_MAPPED_SUBRESOURCE m;
   if (FAILED(context_->Map(blitCb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
   // Shrinking by more than 8x would need a huge filter; past that it just skips pixels.
@@ -288,5 +361,5 @@ void Renderer::DrawVideo(float x0, float y0, float x1, float y1) {
   context_->PSSetConstantBuffers(0, 1, &blitCb_);
   context_->Draw(3, 0);
   ID3D11ShaderResourceView* none = nullptr;
-  context_->PSSetShaderResources(0, 1, &none);  // the texture is written by CUDA next frame
+  context_->PSSetShaderResources(0, 1, &none);  // the texture is written (CUDA or CopyResource) next frame
 }

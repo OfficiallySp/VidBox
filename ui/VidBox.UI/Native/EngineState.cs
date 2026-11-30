@@ -17,10 +17,13 @@ public sealed class EngineState
     public string FatalError { get; set; } = "";
     public string Toast { get; set; } = "";
     public string Gpu { get; set; } = "";
+    public string GpuVendor { get; set; } = "";   // nvidia | amd | intel | other
+    public string GpuBackend { get; set; } = "";  // cuda | d3d11 (src/gpu.h)
     public bool TearingSupported { get; set; }
     public bool VfxAvailable { get; set; }
     public string VfxSdkDir { get; set; } = "";
     public List<string> VsrModes { get; set; } = new();
+    public FrameGenInfo FrameGen { get; set; } = new();
     public bool HasVideo { get; set; }
     public VideoMessageState VideoMessage { get; set; } = new();
     public KvmState Kvm { get; set; } = new();
@@ -29,6 +32,15 @@ public sealed class EngineState
     public AudioState Audio { get; set; } = new();
     public StatsState Stats { get; set; } = new();
     public PresentState Present { get; set; } = new();
+}
+
+/// <summary>Which frame generator the engine's GPU path has: NVIDIA VFG (CUDA) or AMD FRC (D3D11).</summary>
+public sealed class FrameGenInfo
+{
+    public string Provider { get; set; } = "";   // nvidia | amd | "" (no GPU)
+    public bool Available { get; set; }
+    public int FixedMultiplier { get; set; }     // 0: any rate (NVIDIA); 2: AMD FRC always doubles
+    public string Status { get; set; } = "";
 }
 
 public sealed class EngineEvent
@@ -163,4 +175,5 @@ public sealed class PresentState
     public int Starvations { get; set; }
     public double ExtraBufferMs { get; set; }
     public string FgState { get; set; } = "";
+    public string FgName { get; set; } = "";
 }

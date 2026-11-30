@@ -67,10 +67,14 @@ json BuildState() {
   j["fatalError"] = UnsupportedMessage();
   j["toast"] = NowSec() < g_toastUntil ? g_toast : std::string();
   j["gpu"] = "";
+  j["gpuVendor"] = "";
+  j["gpuBackend"] = "";
   j["tearingSupported"] = false;
   j["vfxAvailable"] = false;
   j["vfxSdkDir"] = "";
   j["vsrModes"] = json::array();
+  j["frameGen"] = {{"provider", ""}, {"available", false}, {"fixedMultiplier", 0},
+                   {"status", "Frame generation is not available on this platform yet."}};
   j["hasVideo"] = false;
   j["videoMessage"] = {{"title", ""}, {"lines", json::array()}, {"retry", false}};
   j["start"] = {{"devices", json::array()},  {"devicesScanned", true}, {"formatsLoaded", false},

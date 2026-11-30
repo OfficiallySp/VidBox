@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "capture.h"
 #include "common.h"
+#include "framegen.h"
 #include "kvm.h"
 #include "pipeline.h"
 #include "renderer.h"
@@ -32,6 +33,7 @@ struct PresentStats {
   int starvations = 0;
   double extraBufferMs = 0;
   std::string fgState;      // "", "Preparing...", "Active", "Waiting for video", error text
+  std::string fgName;       // the running generator: "NVIDIA VFG", "AMD FRC" (or "")
 };
 
 // What to show in place of the video while there is none (or the source has a problem).
@@ -82,8 +84,8 @@ struct App {
 
   // frame generation runtime
   cudaStream_t renderStream = nullptr;
-  std::unique_ptr<FrameGen> fg;
-  std::future<std::unique_ptr<FrameGen>> fgPending;
+  std::unique_ptr<FrameGenerator> fg;  // NVIDIA VFG (CUDA backend) or AMD FRC (D3D11 backend)
+  std::future<std::unique_ptr<FrameGenerator>> fgPending;
   int fgPendingKey[3] = {};
   int fgFailKey[3] = {-1, -1, -1};
   double vclock = 0;

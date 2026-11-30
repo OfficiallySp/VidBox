@@ -3,6 +3,32 @@
 
 #include <windows.h>
 
+// The modes VSR offers (also listed by the UI when the SDK is missing, so the settings stay valid).
+const VsrModeInfo kVsrModes[] = {
+  {0, "Bicubic (no AI)", false},
+  {1, "Low", false},
+  {2, "Medium", false},
+  {3, "High", false},
+  {4, "Ultra", false},
+  {16, "High bitrate - Low", false},
+  {17, "High bitrate - Medium", false},
+  {18, "High bitrate - High", false},
+  {19, "High bitrate - Ultra", false},
+  {21, "Streaming artifacts - Medium", false},
+  {23, "Streaming artifacts - Ultra", false},
+  {8, "Denoise only - Low", true},
+  {9, "Denoise only - Medium", true},
+  {10, "Denoise only - High", true},
+  {11, "Denoise only - Ultra", true},
+  {12, "Deblur only - Low", true},
+  {13, "Deblur only - Medium", true},
+  {14, "Deblur only - High", true},
+  {15, "Deblur only - Ultra", true},
+};
+const int kVsrModeCount = int(sizeof(kVsrModes) / sizeof(kVsrModes[0]));
+
+#if VIDBOX_HAVE_NVVFX
+
 #include "nvVideoEffects.h"
 #include "nvCVStatus.h"
 #include "nvVFXVideoFrameGeneration.h"
@@ -190,28 +216,6 @@ void VfxProbeFrameGen(int W, int H, cudaStream_t stream) {
 
 // ------------------------------------------------------------------ Super resolution
 
-const VsrModeInfo kVsrModes[] = {
-  {0, "Bicubic (no AI)", false},
-  {1, "Low", false},
-  {2, "Medium", false},
-  {3, "High", false},
-  {4, "Ultra", false},
-  {16, "High bitrate - Low", false},
-  {17, "High bitrate - Medium", false},
-  {18, "High bitrate - High", false},
-  {19, "High bitrate - Ultra", false},
-  {21, "Streaming artifacts - Medium", false},
-  {23, "Streaming artifacts - Ultra", false},
-  {8, "Denoise only - Low", true},
-  {9, "Denoise only - Medium", true},
-  {10, "Denoise only - High", true},
-  {11, "Denoise only - Ultra", true},
-  {12, "Deblur only - Low", true},
-  {13, "Deblur only - Medium", true},
-  {14, "Deblur only - High", true},
-  {15, "Deblur only - Ultra", true},
-};
-const int kVsrModeCount = int(sizeof(kVsrModes) / sizeof(kVsrModes[0]));
 
 SuperRes::~SuperRes() { Shutdown(); }
 
@@ -266,3 +270,35 @@ bool SuperRes::Run(const GpuImage& in, GpuImage& out) {
   }
   return true;
 }
+
+#else  // !VIDBOX_HAVE_NVVFX: built without the NVIDIA Video Effects SDK
+
+static const char kNoSdk[] = "VidBox was built without the NVIDIA Video Effects SDK";
+
+bool VfxInitLibrary(std::string* sdkDirOut) {
+  static bool logged = false;
+  if (!logged) { logged = true; LogF("vfx: %s", kNoSdk); }
+  if (sdkDirOut) sdkDirOut->clear();
+  return false;
+}
+const std::string& VfxSdkDir() { static const std::string empty; return empty; }
+std::string VfxStatusString(int status) { return std::string(kNoSdk) + " (" + std::to_string(status) + ")"; }
+void VfxProbeFrameGen(int, int, cudaStream_t) {}
+
+FrameGen::~FrameGen() { Shutdown(); }
+void FrameGen::Shutdown() { out_.Free(); }
+bool FrameGen::Init(int, int, int, cudaStream_t, std::string* err) {
+  if (err) *err = kNoSdk;
+  return false;
+}
+const GpuImage* FrameGen::Run(const GpuImage&, const GpuImage&, float, bool) { return nullptr; }
+
+SuperRes::~SuperRes() { Shutdown(); }
+void SuperRes::Shutdown() {}
+bool SuperRes::Init(int, int, int, int, int, cudaStream_t, std::string* err) {
+  if (err) *err = kNoSdk;
+  return false;
+}
+bool SuperRes::Run(const GpuImage&, GpuImage&) { return false; }
+
+#endif  // VIDBOX_HAVE_NVVFX

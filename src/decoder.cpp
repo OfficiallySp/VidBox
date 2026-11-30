@@ -1,9 +1,13 @@
 #include "decoder.h"
 #include "common.h"
+#include "d3dproc.h"
+
+#include <d3d11.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_d3d11va.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/opt.h>
 }
@@ -14,6 +18,17 @@ static enum AVPixelFormat GetHwFormat(AVCodecContext*, const enum AVPixelFormat*
   LogF("decoder: CUDA surface format not offered, using software");
   return fmts[0];
 }
+
+static enum AVPixelFormat GetD3D11Format(AVCodecContext*, const enum AVPixelFormat* fmts) {
+  for (const enum AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; ++p)
+    if (*p == AV_PIX_FMT_D3D11) return *p;
+  LogF("decoder: D3D11 surface format not offered, using software");
+  return fmts[0];
+}
+
+// FFmpeg's D3D11VA decoder shares the renderer's immediate context, so it takes the same lock as the rest of VidBox.
+static void LockGpu(void*) { GpuMutex().lock(); }
+static void UnlockGpu(void*) { GpuMutex().unlock(); }
 
 VideoDecoder::~VideoDecoder() { Shutdown(); }
 
@@ -44,6 +59,24 @@ bool VideoDecoder::Init(int cudaDevice, cudaStream_t stream, std::string* err, C
   return false;
 }
 
+bool VideoDecoder::InitD3D11(D3DProc* proc, std::string* err, Codec codec) {
+  proc_ = proc;
+  codec_ = codec;
+  if (!frame_) frame_ = av_frame_alloc();
+  if (!pkt_) pkt_ = av_packet_alloc();
+  if (codec == Codec::Mjpeg) {
+    if (OpenCodec(false)) return true;
+    if (err) *err = "Could not open an MJPEG decoder";
+    return false;
+  }
+  // D3D11VA output is NV12 textures, which the compute shaders read directly; without that support, decode in software.
+  if (proc->Nv12Supported() && OpenCodec(true)) return true;
+  LogF("decoder: D3D11VA unavailable, falling back to software decode");
+  if (OpenCodec(false)) return true;
+  if (err) *err = "Could not open an H.264 decoder";
+  return false;
+}
+
 bool VideoDecoder::OpenCodec(bool useHw) {
   if (ctx_) avcodec_free_context(&ctx_);
   if (hwDevice_) av_buffer_unref(&hwDevice_);
@@ -56,7 +89,36 @@ bool VideoDecoder::OpenCodec(bool useHw) {
   ctx_->flags2 |= AV_CODEC_FLAG2_FAST;
   ctx_->err_recognition = 0;
 
-  if (useHw) {
+  if (useHw && proc_) {
+    // D3D11VA on the renderer's device (FFmpeg releases its reference with the device context).
+    hwDevice_ = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+    ID3D11Device* dev = GpuDevice();
+    if (!hwDevice_ || !dev) {
+      if (hwDevice_) av_buffer_unref(&hwDevice_);
+      avcodec_free_context(&ctx_);
+      return false;
+    }
+    auto* dc = reinterpret_cast<AVHWDeviceContext*>(hwDevice_->data);
+    auto* hw = static_cast<AVD3D11VADeviceContext*>(dc->hwctx);
+    dev->AddRef();
+    hw->device = dev;
+    hw->lock = LockGpu;
+    hw->unlock = UnlockGpu;
+    hw->lock_ctx = nullptr;
+    int r = av_hwdevice_ctx_init(hwDevice_);
+    if (r < 0) {
+      char e[128];
+      av_strerror(r, e, sizeof(e));
+      LogF("decoder: D3D11VA device init failed (%s)", e);
+      av_buffer_unref(&hwDevice_);
+      avcodec_free_context(&ctx_);
+      return false;
+    }
+    ctx_->hw_device_ctx = av_buffer_ref(hwDevice_);
+    ctx_->get_format = GetD3D11Format;
+    ctx_->extra_hw_frames = 2;
+    ctx_->thread_count = 1;
+  } else if (useHw) {
     static bool listed = false;
     if (!listed) {
       listed = true;
@@ -93,7 +155,7 @@ bool VideoDecoder::OpenCodec(bool useHw) {
     return false;
   }
   hw_ = useHw;
-  LogF("decoder: opened %s", useHw ? "NVDEC (CUDA)" : "software");
+  LogF("decoder: opened %s", useHw ? (proc_ ? "D3D11VA" : "NVDEC (CUDA)") : "software");
   return true;
 }
 
@@ -132,6 +194,7 @@ bool VideoDecoder::ConvertFrame(AVFrame* f, GpuImage& out) {
   if (codec_ == Codec::Mjpeg && f->colorspace == AVCOL_SPC_UNSPECIFIED) cp.bt709 = false;  // JFIF is BT.601
   if (forceFull_ >= 0) cp.fullRange = forceFull_ != 0;
   if (force709_ >= 0) cp.bt709 = force709_ != 0;
+  if (proc_) return ConvertFrameD3D11(f, cp, out);
 
   if (f->format == AV_PIX_FMT_CUDA) {
     AVHWFramesContext* fc = reinterpret_cast<AVHWFramesContext*>(f->hw_frames_ctx->data);
@@ -195,4 +258,53 @@ bool VideoDecoder::ConvertFrame(AVFrame* f, GpuImage& out) {
   static bool warned = false;
   if (!warned) { LogF("decoder: unsupported pixel format %s", av_get_pix_fmt_name(AVPixelFormat(f->format))); warned = true; }
   return false;
+}
+
+// D3D11 backend: decoder textures are converted in place; software frames are uploaded plane by plane.
+bool VideoDecoder::ConvertFrameD3D11(AVFrame* f, ColorParams cp, GpuImage& out) {
+  int w = f->width, h = f->height;
+  if (f->format == AV_PIX_FMT_D3D11) {
+    AVHWFramesContext* fc = reinterpret_cast<AVHWFramesContext*>(f->hw_frames_ctx->data);
+    if (fc->sw_format != AV_PIX_FMT_NV12) {
+      static bool warned = false;
+      if (!warned) { LogF("decoder: unsupported D3D11 sw_format %s", av_get_pix_fmt_name(fc->sw_format)); warned = true; }
+      return false;
+    }
+    // data[0] is the texture (array), data[1] the slice index.
+    auto* tex = reinterpret_cast<ID3D11Texture2D*>(f->data[0]);
+    auto index = unsigned(reinterpret_cast<intptr_t>(f->data[1]));
+    return proc_->ConvertNv12Texture(tex, index, w, h, cp, out);
+  }
+  D3DProc::HostFrame hf;
+  hf.width = w;
+  hf.height = h;
+  int ch = (h + 1) / 2;
+  int planes = 3;
+  switch (f->format) {
+    case AV_PIX_FMT_YUV422P: case AV_PIX_FMT_YUVJ422P:
+      hf.layout = D3DProc::Layout::I422;
+      hf.rows[0] = hf.rows[1] = hf.rows[2] = h;
+      break;
+    case AV_PIX_FMT_YUV420P: case AV_PIX_FMT_YUVJ420P:
+      hf.layout = D3DProc::Layout::I420;
+      hf.rows[0] = h;
+      hf.rows[1] = hf.rows[2] = ch;
+      break;
+    case AV_PIX_FMT_NV12:
+      hf.layout = D3DProc::Layout::NV12;
+      hf.rows[0] = h;
+      hf.rows[1] = ch;
+      planes = 2;
+      break;
+    default: {
+      static bool warned = false;
+      if (!warned) { LogF("decoder: unsupported pixel format %s", av_get_pix_fmt_name(AVPixelFormat(f->format))); warned = true; }
+      return false;
+    }
+  }
+  for (int i = 0; i < planes; ++i) {
+    hf.data[i] = f->data[i];
+    hf.pitch[i] = f->linesize[i];
+  }
+  return proc_->ConvertHost(hf, cp, out);
 }

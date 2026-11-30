@@ -16,6 +16,7 @@ This page covers what is done, how the code is laid out for the port, and what e
 | Stub engine | `src/platform/engine_unsupported.cpp` implements the whole C API. Settings work and the state has the same JSON shape as on Windows. Video, audio and sessions report that they are unavailable. |
 | UI | Builds for `win-x64`, `linux-x64`, `linux-arm64`, `osx-arm64` and `osx-x64` (the runtime id defaults to the host's). Loads `VidBoxCore` by its platform name. Log and settings paths come from `Native/Paths.cs`, which mirrors the native `AppDataDir()`. `VideoHost` passes HWND, XID or NSView. The Win32 calls in `MainWindow` (DWM, `GetCursorPos`) run only on Windows. On macOS the window uses the system buttons. |
 | Packaging | `scripts/package.sh` builds `VidBox-<ver>-linux-<arch>.tar.gz` (with a `.desktop` file) or `VidBox-<ver>-osx-<arch>.zip` (an ad-hoc signed `VidBox.app`, from `packaging/macos/Info.plist`). |
+| GPU paths | `src/gpu.h` picks CUDA (NVIDIA) or D3D11 (any GPU, with AMD AMF frame generation) at run time, and `GpuImage` holds either a CUDA buffer or a D3D11 texture. A Metal path would be a third backend there. |
 | CI | `.github/workflows/cross-platform.yml` builds and packages linux-x64, linux-arm64, osx-arm64 and osx-x64 on every push and PR. |
 
 Settings and logs:
@@ -35,7 +36,7 @@ CUDA on Linux, or needs only small changes.
 |---|---|---|
 | `renderer.cpp` (D3D11 + DXGI swap chain, CUDA–D3D interop, waitable swap chain) | Vulkan swap chain on the X11 child window, with CUDA–Vulkan interop (`cudaImportExternalMemory`). OpenGL with `cudaGraphicsGLRegisterImage` is simpler but paces less precisely. | Metal (`CAMetalLayer` on an NSView). Every GPU step below has to move from CUDA to Metal. |
 | `decoder.cpp` (FFmpeg + NVDEC) | Portable: FFmpeg's CUDA hwaccel works the same way. Link against the system FFmpeg or a build like BtbN's, found with pkg-config. | FFmpeg's `videotoolbox` hwaccel, which outputs CVPixelBuffers that Metal can use directly. |
-| `kernels.cu` (NV12/YUY2 → RGBA, duplicate-frame detection) | Portable (CUDA). | Rewrite as Metal compute shaders. |
+| `kernels.cu` (NV12/YUY2 → RGBA, duplicate-frame detection) | Portable (CUDA). | Rewrite as Metal compute shaders. `d3dproc.cpp` has the same maths as HLSL compute shaders (the D3D11 path), which is closer to Metal than CUDA is. |
 | `vfx.cpp` (NVIDIA Video Effects: frame generation, super resolution) | NVIDIA publishes a Linux Video Effects SDK. First check that the frame generation feature exists for Linux. Then replace `SetDllDirectoryA` and `LoadLibraryExA` with `dlopen`, and look for `libVideoFX.so` / `vfx/lib`. | No NVIDIA SDK. Options: MetalFX spatial upscaling for super resolution, and MetalFX frame interpolation (macOS 26+) for frame generation. Otherwise turn both off. |
 | `pipeline.cpp` | Portable (CUDA). | Depends on the Metal rewrite of the kernels and decoder. |
 | `capture.cpp` (Media Foundation source reader) | V4L2, or FFmpeg's `libavdevice` `v4l2` input. | AVFoundation (`AVCaptureSession`). `Info.plist` already has the camera usage string. |

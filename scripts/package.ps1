@@ -6,8 +6,10 @@
 #   VidBox\VidBoxCore.dll      the engine
 #   VidBox\*.dll              .NET runtime and UI libraries, the FFmpeg DLLs the engine actually uses, and the
 #                             Visual C++ runtime (app-local)
-#   VidBox\vfx\bin\           NVIDIA Video Effects runtime (loaded from exe\vfx, see src/vfx.cpp)
+#   VidBox\vfx\bin\           NVIDIA Video Effects runtime (loaded from exe\vfx, see src/vfx.cpp); only when the
+#                             SDK was found at build time (an AMD-only build has no vfx folder)
 #   VidBox\vfx\features\      only the two features VidBox uses (frame generation, super resolution)
+# AMD frame generation needs nothing in the package: its runtime (amfrt64.dll) comes with the AMD driver.
 #   VidBox\licenses\          third-party licenses
 param(
   [Parameter(Mandatory)] [string]$BuildDir,
@@ -66,24 +68,28 @@ $crt = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'x64') -Directory -Filter 
 if (-not $crt) { throw "Visual C++ runtime not found under $env:VCToolsRedistDir" }
 Copy-Item (Join-Path $crt.FullName '*.dll') $stage
 
-# --- NVIDIA Video Effects runtime ---
-$vfxOut = Join-Path $stage 'vfx'
-Copy-Into (Join-Path $vfx 'bin\*.dll') (Join-Path $vfxOut 'bin')
-Copy-Item (Join-Path $vfx 'bin\ThirdPartyLicenses.txt') (Join-Path $vfxOut 'bin')
-# bin\models only holds TensorRT models for features VidBox does not use; skip it.
-foreach ($f in $features) {
-  $src = Join-Path $vfx "features\$f"
-  if (-not (Test-Path (Join-Path $src 'bin'))) { throw "Feature $f is not installed in the SDK (see README)" }
-  Copy-Into (Join-Path $src 'bin\*') (Join-Path $vfxOut "features\$f\bin")
-  Copy-Into (Join-Path $src 'license\*') (Join-Path $vfxOut "features\$f\license")
+# --- NVIDIA Video Effects runtime (optional: CMakeLists.txt builds without it when sdk\vfx is missing) ---
+if (Test-Path (Join-Path $vfx 'bin\NVVideoEffects.dll')) {
+  $vfxOut = Join-Path $stage 'vfx'
+  Copy-Into (Join-Path $vfx 'bin\*.dll') (Join-Path $vfxOut 'bin')
+  Copy-Item (Join-Path $vfx 'bin\ThirdPartyLicenses.txt') (Join-Path $vfxOut 'bin')
+  # bin\models only holds TensorRT models for features VidBox does not use; skip it.
+  foreach ($f in $features) {
+    $src = Join-Path $vfx "features\$f"
+    if (-not (Test-Path (Join-Path $src 'bin'))) { throw "Feature $f is not installed in the SDK (see README)" }
+    Copy-Into (Join-Path $src 'bin\*') (Join-Path $vfxOut "features\$f\bin")
+    Copy-Into (Join-Path $src 'license\*') (Join-Path $vfxOut "features\$f\license")
+  }
+  Copy-Into (Join-Path $vfx 'license\*') (Join-Path $vfxOut 'license')
+} else {
+  Write-Warning "NVIDIA Video Effects SDK not found: packaging without NVIDIA frame generation and super resolution"
 }
-Copy-Into (Join-Path $vfx 'license\*') (Join-Path $vfxOut 'license')
 
 # --- Licenses for everything else that ships ---
 $lic = Join-Path $stage 'licenses'
 New-Item -ItemType Directory -Force $lic | Out-Null
 Copy-Item (Join-Path $ffmpeg 'LICENSE.txt') (Join-Path $lic 'FFmpeg-LICENSE.txt')
-foreach ($p in 'json') {
+foreach ($p in 'json', 'amf') {
   $l = Get-ChildItem (Join-Path $root "third_party\$p") -File | Where-Object Name -match '^(LICENSE|COPYING)' | Select-Object -First 1
   if ($l) { Copy-Item $l.FullName (Join-Path $lic "$p-$($l.Name)") }
 }

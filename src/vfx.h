@@ -1,8 +1,21 @@
 #pragma once
+// NVIDIA Video Effects SDK (CUDA backend): Video Frame Generation and Video Super Resolution.
+//
+// The SDK is optional at build time. Without it (VIDBOX_HAVE_NVVFX=0, set by CMake when sdk/vfx is missing, e.g. on a
+// machine with an AMD GPU) everything here compiles to stubs that report the SDK as unavailable.
+#include "framegen.h"
 #include "kernels.h"
-#include "nvCVImage.h"
 
 #include <string>
+
+#ifndef VIDBOX_HAVE_NVVFX
+#define VIDBOX_HAVE_NVVFX 1
+#endif
+#if VIDBOX_HAVE_NVVFX
+#include "nvCVImage.h"
+#else
+struct NvCVImage {};  // placeholder for the descriptors below
+#endif
 
 typedef struct NvVFX_Object* NvVFX_Handle;
 
@@ -13,17 +26,22 @@ std::string VfxStatusString(int status);
 void VfxProbeFrameGen(int W, int H, cudaStream_t stream);
 
 // NVIDIA Video Frame Generation: synthesizes a frame between two inputs at timestep t in (0,1).
-class FrameGen {
+class FrameGen : public FrameGenerator {
  public:
-  ~FrameGen();
+  ~FrameGen() override;
   bool Init(int width, int height, int quality, cudaStream_t stream, std::string* err);
   void Shutdown();
-  bool Ready() const { return fx_ != nullptr; }
-  int Width() const { return width_; }
-  int Height() const { return height_; }
-  int Quality() const { return quality_; }
+  bool Ready() const override { return fx_ != nullptr; }
+  int Width() const override { return width_; }
+  int Height() const override { return height_; }
+  int Quality() const override { return quality_; }
+  int FixedSteps() const override { return 0; }
+  const char* Name() const override { return "NVIDIA VFG"; }
   // Generates into the internal output buffer; returns a pointer to it (valid until the next Run).
   const GpuImage* Run(const GpuImage& prev, const GpuImage& next, float t, bool shotChange);
+  const GpuImage* Run(const GpuImage& prev, uint64_t, const GpuImage& next, uint64_t, float t) override {
+    return Run(prev, next, t, false);
+  }
 
  private:
   NvVFX_Handle fx_ = nullptr;

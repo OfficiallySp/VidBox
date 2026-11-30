@@ -1,5 +1,6 @@
 #pragma once
 #include "common.h"
+#include "d3dproc.h"
 #include "decoder.h"
 #include "kernels.h"
 #include "vfx.h"
@@ -33,7 +34,7 @@ struct PipelineStats {
   int decodedW = 0, decodedH = 0;
   int outW = 0, outH = 0;
   bool hwDecode = false;
-  std::string decoderName;  // "NVDEC", "software", "MJPEG (CPU)", "YUY2 (GPU)", ...
+  std::string decoderName;  // "NVDEC", "D3D11VA", "software", "MJPEG (CPU)", "YUY2 (GPU)", ...
   std::string srState;      // "", "Preparing...", "Active", or an error
   double uniqueInterval = 0;
   double kvmInterval = 0;
@@ -42,6 +43,7 @@ struct PipelineStats {
 
 // Receives H.264 on the media thread, decodes on the GPU, drops repeated frames, optionally upscales,
 // and keeps a short timestamped history of distinct frames for the renderer.
+// GPU work runs on the active backend (gpu.h): CUDA kernels, or D3DProc's compute shaders.
 class Pipeline {
  public:
   static constexpr int kSlots = 10;
@@ -62,7 +64,7 @@ class Pipeline {
     bool starved = false; // content time ran past the newest frame
   };
 
-  bool Init(int cudaDevice, std::string* err);
+  bool Init(int cudaDevice, std::string* err);  // cudaDevice is ignored on the D3D11 backend
   void Shutdown();
 
   // Media thread.
@@ -86,12 +88,14 @@ class Pipeline {
  private:
   void ProcessDecoded(bool keyframe, double arrival, double decodeStart);
   bool ConvertRaw(const RawFrame& f, std::string* name);
+  bool ConvertRawD3D11(const RawFrame& f, ColorParams cp, std::string* name);
   int AcquireFreeSlotLocked();
   void UpdateSuperRes(int inW, int inH);
   void SetSrState(const std::string& s) { std::lock_guard<std::mutex> l(statMu_); srState_ = s; }
 
   int device_ = 0;
   cudaStream_t decStream_ = nullptr;
+  D3DProc proc_;                 // D3D11 backend
   VideoDecoder decoder_;
   VideoDecoder mjpeg_;           // opened on first MJPEG frame
   uint8_t* rawStage_ = nullptr;  // device copy of an uncompressed capture frame

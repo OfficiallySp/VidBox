@@ -2,20 +2,9 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 
-// A pitch-linear RGBA8 image in CUDA device memory.
-struct GpuImage {
-  uint8_t* ptr = nullptr;
-  size_t pitch = 0;
-  int width = 0, height = 0;
-  bool Alloc(int w, int h);
-  void Free();
-  bool Valid() const { return ptr != nullptr; }
-};
+#include "gpu.h"  // GpuImage (here: its CUDA form, ptr + pitch), ColorParams
 
-struct ColorParams {
-  bool bt709 = true;      // else BT.601
-  bool fullRange = false;
-};
+// CUDA backend kernels. The D3D11 backend has the same conversions as compute shaders (d3dproc.cpp).
 
 // NV12 (Y plane + interleaved UV plane) -> RGBA.
 void LaunchNv12ToRgba(const uint8_t* y, int yPitch, const uint8_t* uv, int uvPitch, GpuImage& out, ColorParams cp,

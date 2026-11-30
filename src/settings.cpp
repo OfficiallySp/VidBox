@@ -85,6 +85,7 @@ void Settings::FromJson(const json& j) {
   Get(j, "reverseScroll", reverseScroll);
   Get(j, "relativeSense", relativeSense);
   Get(j, "showCursor", showCursor);
+  GetEnum(j, "gpuBackend", gpuBackend);
 }
 
 json Settings::ToJson() const {
@@ -109,6 +110,7 @@ json Settings::ToJson() const {
     {"keyboardEnabled", keyboardEnabled}, {"mouseEnabled", mouseEnabled},
     {"scrollRate", scrollRate}, {"reverseScroll", reverseScroll},
     {"relativeSense", relativeSense}, {"showCursor", showCursor},
+    {"gpuBackend", int(gpuBackend)},
   };
 }
 

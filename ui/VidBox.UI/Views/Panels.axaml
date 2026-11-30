@@ -157,17 +157,17 @@
 
     <!-- ============================================================ FRAME GENERATION -->
     <StackPanel IsVisible="{Binding PanelFrameGen}">
-      <Expander Header="NVIDIA VIDEO FRAME GENERATION">
+      <Expander Header="{Binding FgHeader}">
         <StackPanel>
-          <TextBlock Classes="warning" Margin="0,6,0,0" IsVisible="{Binding !VfxAvailable}"
-                     Text="NVIDIA Video Effects SDK not found. Frame generation needs the SDK with the nvvfxvideoframegeneration feature installed." />
-          <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding FgEnabled}" IsEnabled="{Binding VfxAvailable}"
+          <TextBlock Classes="warning" Margin="0,6,0,0" IsVisible="{Binding !FgAvailable}" Text="{Binding FgUnavailableText}" />
+          <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding FgEnabled}" IsEnabled="{Binding FgAvailable}"
                         Content="Generate frames" />
-          <TextBlock Classes="hint"
-                     Text="Generates new frames between the console's real ones on your RTX GPU. A 30 fps game is shown at your monitor's refresh rate." />
+          <TextBlock Classes="hint" Text="{Binding FgHint}" />
           <TextBlock Classes="label" Text="Output frame rate" />
-          <ComboBox ItemsSource="{Binding FgTargetLabels}" views:Sel.Index="{Binding FgTargetIndex}" />
-          <StackPanel IsVisible="{Binding FgCustom}">
+          <ComboBox ItemsSource="{Binding FgTargetLabels}" views:Sel.Index="{Binding FgTargetIndex}"
+                    IsVisible="{Binding FgTargetSelectable}" />
+          <TextBlock Classes="hint" Text="{Binding FgFixedRateText}" IsVisible="{Binding FgFixedRate}" />
+          <StackPanel IsVisible="{Binding FgCustomVisible}">
             <TextBlock Classes="label" Text="{Binding FgCustomFps, StringFormat='Custom rate: {0:0} fps'}" />
             <Slider Minimum="30" Maximum="360" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FgCustomFps}" />
           </StackPanel>
@@ -216,6 +216,7 @@
     <StackPanel IsVisible="{Binding PanelSuperRes}">
       <Expander Header="NVIDIA VIDEO SUPER RESOLUTION">
         <StackPanel>
+          <TextBlock Classes="warning" Margin="0,6,0,0" IsVisible="{Binding !VfxAvailable}" Text="{Binding SrUnavailableText}" />
           <ToggleButton Theme="{StaticResource VbSwitch}" IsChecked="{Binding SrEnabled}" IsEnabled="{Binding VfxAvailable}"
                         Content="Upscale" />
           <TextBlock Classes="hint" Text="{Binding SrHint}" />
@@ -325,6 +326,14 @@
           <CheckBox IsChecked="{Binding Vsync}" Content="VSync (when frame generation is off)" />
           <TextBlock Classes="hint" Text="Tearing isn't supported on this display path" IsVisible="{Binding TearingUnsupported}" />
           <Button Classes="wide" Margin="0,8,0,0" Content="Full screen (F11)" Command="{Binding ToggleFullscreenCommand}" />
+        </StackPanel>
+      </Expander>
+      <Expander Header="GPU">
+        <StackPanel>
+          <TextBlock Margin="0,6,0,0" Text="{Binding GpuText}" TextWrapping="Wrap" />
+          <TextBlock Classes="label" Text="GPU path" />
+          <ComboBox ItemsSource="{Binding GpuBackendLabels}" views:Sel.Index="{Binding GpuBackendIndex}" />
+          <TextBlock Classes="hint" Text="{Binding GpuBackendHint}" />
         </StackPanel>
       </Expander>
       <Expander Header="{Binding ConnectionSection}">

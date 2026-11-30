@@ -1,23 +1,6 @@
 #include "kernels.h"
 
-bool GpuImage::Alloc(int w, int h) {
-  if (ptr && width == w && height == h) return true;
-  Free();
-  if (cudaMallocPitch(reinterpret_cast<void**>(&ptr), &pitch, size_t(w) * 4, size_t(h)) != cudaSuccess) {
-    ptr = nullptr;
-    return false;
-  }
-  width = w;
-  height = h;
-  return true;
-}
-
-void GpuImage::Free() {
-  if (ptr) cudaFree(ptr);
-  ptr = nullptr;
-  pitch = 0;
-  width = height = 0;
-}
+// GpuImage::Alloc / Free are in gpu.cpp (they allocate for either backend).
 
 struct Coeffs { float yScale, yOff, rv, gu, gv, bu, cScale; };
 

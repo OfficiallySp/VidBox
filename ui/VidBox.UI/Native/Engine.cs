@@ -27,16 +27,27 @@ internal static partial class VidBoxCore
 /// <summary>
 /// The native engine. It runs on its own thread; every call here returns immediately. Actions are queued with
 /// <see cref="Send"/> and their results show up in later <see cref="Poll"/> snapshots.
+/// With VIDBOX_SIMULATE=1 it's a <see cref="SimulatedEngine"/> instead: made-up state for working on the UI anywhere.
 /// </summary>
 public sealed class Engine
 {
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    private readonly SimulatedEngine? _sim =
+        Environment.GetEnvironmentVariable("VIDBOX_SIMULATE") == "1"
+            ? new SimulatedEngine(Environment.GetEnvironmentVariable("VIDBOX_SIMULATE_GPU"))
+            : null;
 
     public bool Started { get; private set; }
 
     /// <summary>Starts the engine. Returns an error message, or null on success.</summary>
     public string? Start()
     {
+        if (_sim is not null)
+        {
+            Started = true;
+            return null;
+        }
         try
         {
             int version = VidBoxCore.vb_api_version();
@@ -65,11 +76,12 @@ public sealed class Engine
     {
         if (!Started) return;
         Started = false;
-        VidBoxCore.vb_stop();
+        if (_sim is null) VidBoxCore.vb_stop();
     }
 
-    public nint Attach(nint parent) => Started ? VidBoxCore.vb_attach(parent) : 0;
-    public void Detach() { if (Started) VidBoxCore.vb_detach(); }
+    // The simulated engine has no video window: the UI's video area stays empty.
+    public nint Attach(nint parent) => Started && _sim is null ? VidBoxCore.vb_attach(parent) : 0;
+    public void Detach() { if (Started && _sim is null) VidBoxCore.vb_detach(); }
 
     /// <summary>Queues a command: <c>Send("login", new { host, user, password, remember })</c>.</summary>
     public void Send(string cmd, object? args = null)
@@ -77,7 +89,8 @@ public sealed class Engine
         if (!Started) return;
         JsonObject o = args is null ? new JsonObject() : JsonSerializer.SerializeToNode(args, Json)!.AsObject();
         o["cmd"] = cmd;
-        VidBoxCore.vb_command(o.ToJsonString());
+        if (_sim is not null) _sim.Command(o);
+        else VidBoxCore.vb_command(o.ToJsonString());
     }
 
     public void SetSetting(string key, JsonNode? value) =>
@@ -86,20 +99,28 @@ public sealed class Engine
     public EngineState? Poll()
     {
         if (!Started) return null;
+        if (_sim is not null) return Parse(_sim.State());
         nint p = VidBoxCore.vb_get_state();
         if (p == 0) return null;
         try
         {
-            string? text = Marshal.PtrToStringUTF8(p);
+            return Parse(Marshal.PtrToStringUTF8(p));
+        }
+        finally
+        {
+            VidBoxCore.vb_free(p);
+        }
+    }
+
+    private static EngineState? Parse(string? text)
+    {
+        try
+        {
             return text is null ? null : JsonSerializer.Deserialize<EngineState>(text, Json);
         }
         catch (JsonException)
         {
             return null;
-        }
-        finally
-        {
-            VidBoxCore.vb_free(p);
         }
     }
 }

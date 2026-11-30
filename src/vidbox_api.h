@@ -1,5 +1,5 @@
-// VidBoxCore.dll: the VidBox engine (KVM / capture card sources, NVDEC, frame generation, super resolution,
-// audio, input forwarding) behind a small C API, used by the Avalonia UI (ui/VidBox.UI).
+// VidBoxCore.dll: the VidBox engine (KVM / capture card sources, hardware decoding, frame generation (NVIDIA VFG or
+// AMD FRC), super resolution, audio, input forwarding) behind a small C API, used by the Avalonia UI (ui/VidBox.UI).
 //
 // Threading: the engine runs on its own thread, which owns the video window and its D3D11 swap chain and paces
 // presentation to the display. Every function here may be called from any thread and never waits for a frame.

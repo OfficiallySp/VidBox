@@ -1,7 +1,9 @@
 # VidBox
 
-Native Windows client for the GL.iNet GLKVM and for HDMI capture cards (formerly KVMBox). It replaces the browser and renders on the NVIDIA GPU, adding
-NVIDIA Video Frame Generation (VFG) and Video Super Resolution (VSR) for console play.
+Native Windows client for the GL.iNet GLKVM and for HDMI capture cards (formerly KVMBox). It replaces the browser and
+renders on the GPU, adding frame generation for console play: NVIDIA Video Frame Generation (VFG) on RTX 40/50 GPUs, or
+AMD's FRC (the AMF frame rate converter in the Radeon driver) on AMD GPUs. NVIDIA GPUs also get Video Super Resolution
+(VSR).
 
 **Platforms.** The full app runs on Windows. The app also builds for Linux (x64, arm64) and macOS (Apple
 silicon, Intel), but those builds have no video engine yet: they open, keep settings, and say that the video engine
@@ -12,15 +14,24 @@ is not ported. To build them, see [Linux and macOS](#linux-and-macos). The porti
 
 ### Hardware
 
-An NVIDIA RTX 40 (Ada) or RTX 50 (Blackwell) GPU with a current driver. These are the GPUs that Video Frame
-Generation supports, and the only CUDA architectures the build targets (`sm_89`, `sm_120`).
+Any GPU with Direct3D 11. What you get depends on it:
+
+| GPU | GPU path | Frame generation | Super resolution |
+|---|---|---|---|
+| NVIDIA RTX 40 (Ada) or RTX 50 (Blackwell) | CUDA | NVIDIA VFG, any output rate | NVIDIA VSR |
+| AMD Radeon, with a current Adrenalin driver | D3D11 | AMD FRC, 2x | - |
+| Anything else (Intel, older NVIDIA) | D3D11 | - | - |
+
+RTX 40/50 are the GPUs that Video Frame Generation supports, and the only CUDA architectures the build targets
+(`sm_89`, `sm_120`). AMD frame generation uses the FRC component of AMD's Advanced Media Framework, which is installed
+with the Radeon driver: there is nothing to download. See [AMD frame generation](#amd-frame-generation).
 
 ### Tools to install
 
 | Tool | Notes |
 |---|---|
 | Visual Studio 2022, any edition (Community, Professional, Enterprise or Build Tools) | Workload **Desktop development with C++**, plus the **vcpkg package manager** component. `build.cmd` finds the install with `vswhere`. VS also supplies CMake and Ninja. |
-| CUDA Toolkit | 13.x is tested. 12.8 is the minimum (it is the first version with `sm_120`). The installer sets `CUDA_PATH`, which `build.cmd` uses. |
+| CUDA Toolkit | 13.x is tested. 12.8 is the minimum (it is the first version with `sm_120`). The installer sets `CUDA_PATH`, which `build.cmd` uses. Needed to build even for AMD GPUs (it installs without an NVIDIA GPU); the engine only uses CUDA at run time on NVIDIA GPUs. |
 | [.NET 10 SDK](https://dotnet.microsoft.com/download) | For the app (an [Avalonia](https://avaloniaui.net/) UI). `winget install Microsoft.DotNet.SDK.10`. The NuGet packages are restored on the first build. |
 
 To use a standalone vcpkg instead of the one bundled with VS, set `VCPKG_ROOT` to its folder.
@@ -30,7 +41,10 @@ To use a standalone vcpkg instead of the one bundled with VS, set `VCPKG_ROOT` t
 These are excluded by `.gitignore` (license terms or GitHub's file-size limit), so a fresh clone does not build
 until you add them.
 
-#### 1. NVIDIA Video Effects SDK → `sdk\vfx\VideoFX`
+#### 1. NVIDIA Video Effects SDK → `sdk\vfx\VideoFX` (optional)
+
+Needed for NVIDIA frame generation and super resolution. Without it (for example when building for an AMD GPU) CMake
+prints a warning and builds the engine without them; AMD frame generation doesn't need it.
 
 1. Download the **Windows x64** NVIDIA Video Effects (Maxine VFX) SDK **1.3.0** from NVIDIA
    ([docs and download](https://docs.nvidia.com/maxine/vfx/index.html)). It is under NVIDIA's license and cannot be
@@ -105,8 +119,8 @@ build.cmd --release
 
 This builds into `build-release\` (the normal `build\` is left alone) and packages a standalone app as
 `dist\VidBox-<version>-win64.zip` (about 1.3 GB, mostly NVIDIA's CUDA/TensorRT runtime). The version comes from
-`vcpkg.json`. Users extract the zip and run `VidBox.exe`. Nothing else needs to be installed except an NVIDIA
-driver on an RTX 40/50 GPU.
+`vcpkg.json`. Users extract the zip and run `VidBox.exe`. Nothing else needs to be installed except a current GPU
+driver: NVIDIA for an RTX 40/50 GPU, or AMD Adrenalin, which includes the runtime AMD frame generation uses.
 
 The zip contains:
 
@@ -115,8 +129,8 @@ The zip contains:
 | `VidBox.exe`, `VidBox.dll`, .NET and Avalonia DLLs | The app, published self-contained, so no .NET install is needed |
 | `VidBoxCore.dll` | The engine, built without the SDK fallback path, so it loads the Video Effects runtime only from `vfx\` |
 | other `*.dll` | The FFmpeg DLLs the engine uses (found with `dumpbin`) and the Visual C++ runtime (app-local, so no VC++ Redistributable is needed) |
-| `vfx\bin`, `vfx\features` | The Video Effects runtime and only the two features VidBox uses, with NVIDIA's license files |
-| `licenses\` | FFmpeg (LGPL), nlohmann/json, the NuGet packages in the app (Avalonia, SkiaSharp, ...) and the vcpkg packages that are statically linked (libdatachannel, OpenSSL, ...) |
+| `vfx\bin`, `vfx\features` | The Video Effects runtime and only the two features VidBox uses, with NVIDIA's license files. Only when the SDK was there at build time; without it the zip is much smaller and has no NVIDIA frame generation or super resolution |
+| `licenses\` | FFmpeg (LGPL), nlohmann/json, AMD's AMF headers (MIT), the NuGet packages in the app (Avalonia, SkiaSharp, ...) and the vcpkg packages that are statically linked (libdatachannel, OpenSSL, ...) |
 
 Packaging is done by `scripts\package.ps1`. To check a package, extract it somewhere else and run
 `VidBox.exe --selftest`. The log should show `vfx: SDK ... at <that folder>\vfx` and `0 failure(s)`.
@@ -140,6 +154,25 @@ The macOS app is signed ad-hoc only. To give it to other people, sign it with a 
 
 Settings and logs are in `~/.config/VidBox` (Linux) and `~/Library/Application Support/VidBox` (macOS).
 
+### Checking the Windows engine from a Mac
+
+The video engine can't run on a Mac, but its code can be checked there:
+
+```
+brew install mingw-w64 glslang       # plus the .NET 10 SDK
+scripts/macos-check.sh               # cross-compile the Windows engine, compile its shaders, build the UI
+scripts/macos-check.sh ui            # run the UI against a simulated engine
+```
+
+The check compiles every Windows engine source for x64 with MinGW-w64 against the real FFmpeg, CUDA and AMF headers
+(downloaded once into `build-mac/`) and validates the D3D11 shaders with glslang. It doesn't link or run anything:
+`kernels.cu` needs nvcc, and the real build is MSVC (`build.cmd`).
+
+With `VIDBOX_SIMULATE=1` (which `scripts/macos-check.sh ui` sets) the UI talks to a simulated engine
+(`ui/VidBox.UI/Native/SimulatedEngine.cs`) that has a session running, so every panel and setting can be worked on
+without the hardware, with made-up numbers and no video. `VIDBOX_SIMULATE_GPU=nvidia` (or `intel`) changes the GPU it
+pretends to have (default `amd`). It works on Windows too.
+
 ## The app and the engine
 
 | Part | What it is |
@@ -147,7 +180,7 @@ Settings and logs are in `~/.config/VidBox` (Linux) and `~/Library/Application S
 | `ui\VidBox.UI` → `VidBox.exe` | The app, written with [Avalonia](https://avaloniaui.net/) (.NET 10). Laid out like the VS Code workbench: activity bar, sidebar views, the video in the middle, a performance panel (Ctrl+J) and a status bar |
 | `src\` → `VidBoxCore.dll` | The engine: sources, decoding, frame generation, super resolution, pacing, audio, input. The app drives it through a small JSON C API (`src\vidbox_api.h`) |
 
-The engine runs on its own thread and owns the video window (the D3D11 swap chain on the NVIDIA GPU, paced to the
+The engine runs on its own thread and owns the video window (the D3D11 swap chain, paced to the
 display), which the app hosts as a native child window. Keyboard and mouse over the video go straight to the engine.
 Nothing can be drawn over a native child window, so the sidebar and panel sit beside the video, and notifications
 and the full screen exit bar are popups.
@@ -161,7 +194,35 @@ To work on the UI alone after one `build.cmd`, run `dotnet run --project ui\VidB
 build\app\VidBox.exe --selftest
 ```
 
-Results are written to `%APPDATA%\VidBox\vidbox.log` (frame generation and super resolution timings at 1080p).
+Results are written to `%APPDATA%\VidBox\vidbox.log`. On the CUDA path: frame generation and super resolution timings
+at 1080p. On the D3D11 path: the colour conversion and repeated-frame shaders checked against known values, then AMD
+frame generation (FRC) timings at 1080p and how many frames it returned.
+
+## AMD frame generation
+
+On a PC without an NVIDIA RTX GPU, VidBox runs on its D3D11 path (`src/gpu.h`):
+
+| Stage | CUDA path (NVIDIA) | D3D11 path (AMD and others) |
+|---|---|---|
+| H.264 decode | NVDEC | D3D11VA (`src/decoder.cpp`) |
+| Capture card formats, repeated-frame detection | CUDA kernels (`src/kernels.cu`) | the same maths as compute shaders (`src/d3dproc.cpp`) |
+| Frame generation | NVIDIA VFG (`src/vfx.cpp`) | AMD FRC through AMF (`src/amdfg.cpp`) |
+| Super resolution | NVIDIA VSR | - |
+
+FRC works like a video filter: it keeps the previous frame and returns the one halfway to the next. So where NVIDIA VFG
+can fill any refresh rate, AMD FRC doubles the game's frame rate (a 30 fps game is shown at 60 fps), and the Frame
+generation panel shows that instead of the output rate choices. Pacing, the jitter buffer, repeated-frame detection and
+audio sync are the same as with VFG. Quality maps to FRC's motion search: Performance searches downscaled frames,
+Balanced full resolution, Quality adds search levels (also used for anything above 1440p).
+
+**GPU path** (Settings > GPU, applies after a restart): *Automatic* uses an NVIDIA RTX GPU if there is one, otherwise the
+D3D11 path (an AMD GPU first). *D3D11* uses AMD frame generation on a PC that has both. *NVIDIA (CUDA)* refuses to start
+without an NVIDIA GPU, like VidBox did before.
+
+The D3D11 path shares one Direct3D 11 device between the engine thread, the media / capture thread and FFmpeg's
+decoder; every use of its immediate context holds one lock (`GpuLock` in `src/gpu.h`), which is also passed to FFmpeg.
+Commands on one immediate context run in order, so unlike the CUDA path no GPU waits are needed between the pipeline
+and the renderer, except to read back the repeated-frame statistics.
 
 ## Two modes
 
@@ -190,18 +251,19 @@ build\app\VidBox.exe --capture-test
 | Capture card (CCBox): Media Foundation async source reader | `src/capture.cpp` |
 | Capture card audio: WASAPI input -> default output, delayed to match frame generation | `src/audio.cpp` |
 | GLKVM audio: audio-only WebRTC session on `/pion/ws` (libdatachannel), Opus decoded by FFmpeg | `src/kvmaudio.cpp`, `src/kvm.cpp` |
-| H.264 decode on NVDEC, NV12 to RGBA in CUDA | `src/decoder.cpp`, `src/kernels.cu` |
+| GPU path (CUDA or D3D11) and the image type the stages share | `src/gpu.h`, `src/gpu.cpp` |
+| H.264 decode on NVDEC (NV12 to RGBA in CUDA) or D3D11VA (compute shaders) | `src/decoder.cpp`, `src/kernels.cu`, `src/d3dproc.cpp` |
 | Repeated-frame detection, cadence timestamps, VSR | `src/pipeline.cpp` |
-| VFG timestep interpolation paced to the monitor's refresh | `src/core.cpp` (`UpdateVideo`) |
-| D3D11 on the RTX GPU, CUDA/D3D interop | `src/renderer.cpp` |
+| Frame generation paced to the monitor's refresh: VFG timesteps or FRC midpoints | `src/core.cpp` (`UpdateVideo`), `src/vfx.cpp`, `src/amdfg.cpp` |
+| D3D11 swap chain on the chosen GPU, CUDA/D3D interop | `src/renderer.cpp` |
 | Engine thread, video window, C API for the app | `src/vidbox_api.cpp`, `src/core.cpp` |
 | UI (Avalonia, VS Code-style workbench) | `ui/VidBox.UI` |
 
 A 30 fps game reaches the KVM as a 60 Hz signal with every frame shown twice. VidBox compares each decoded
 frame with the previous distinct one on the GPU and drops the repeats. Each real frame gets a timestamp locked
 to the capture cadence. At every refresh, the renderer shows content from one game frame (plus a small jitter
-buffer) in the past and asks VFG for the exact in-between moment. The added latency is about one game frame
-(~33 ms at 30 fps) plus the buffer. Turn frame generation off for the lowest latency.
+buffer) in the past and asks VFG for the exact in-between moment (AMD FRC: the midpoint). The added latency is about
+one game frame (~33 ms at 30 fps) plus the buffer. Turn frame generation off for the lowest latency.
 
 The KVM's self-signed TLS certificate is pinned on first login. The password is sent only after the certificate
 matches. If you choose to remember the password, it is stored encrypted with Windows DPAPI under

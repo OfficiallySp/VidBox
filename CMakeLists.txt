@@ -12,7 +12,9 @@ project(VidBox LANGUAGES C CXX)
 # UI in ui/VidBox.UI, which build.cmd / build.sh publish next to it.
 #
 # Engine backends (VIDBOX_ENGINE):
-#   windows      the full engine: D3D11, Media Foundation, WASAPI, WinHTTP, NVDEC + CUDA, NVIDIA VFX. Windows only.
+#   windows      the full engine: D3D11, Media Foundation, WASAPI, WinHTTP. Windows only. Two GPU paths (src/gpu.h),
+#                both always built, picked at run time: CUDA on NVIDIA (NVDEC, CUDA kernels, NVIDIA Video Effects
+#                SDK) and D3D11 on any GPU (D3D11VA, compute shaders, AMD AMF frame generation).
 #   unsupported  the C API with settings and state only, no video (src/platform/engine_unsupported.cpp). The
 #                default on macOS and Linux until their backends are ported; see docs/PORTING.md.
 
@@ -68,6 +70,21 @@ if(VIDBOX_ENGINE STREQUAL "windows")
   set(VFX ${CMAKE_SOURCE_DIR}/sdk/vfx/VideoFX)
   set(FFMPEG ${TP}/ffmpeg)
 
+  # NVIDIA Video Effects SDK: optional. Without it (it needs an NVIDIA NGC account to download) the engine builds
+  # without NVIDIA frame generation and super resolution; AMD frame generation (AMF, headers in third_party/amf,
+  # runtime in the AMD driver) doesn't need it.
+  file(GLOB VFX_FG_HEADER ${VFX}/features/*/include/nvVFXVideoFrameGeneration.h)
+  file(GLOB VFX_SR_HEADER ${VFX}/features/*/include/nvVFXVideoSuperRes.h)
+  if(EXISTS ${VFX}/nvvfx/include/nvVideoEffects.h AND VFX_FG_HEADER AND VFX_SR_HEADER)
+    set(VIDBOX_HAVE_NVVFX 1)
+    set(VFX_SOURCES ${VFX}/nvvfx/src/nvVideoEffectsProxy.cpp ${VFX}/nvvfx/src/nvCVImageProxy.cpp)
+  else()
+    set(VIDBOX_HAVE_NVVFX 0)
+    set(VFX_SOURCES)
+    message(WARNING "NVIDIA Video Effects SDK (with the frame generation and super resolution features) not found in "
+                    "${VFX}: building without NVIDIA frame generation and super resolution. See README.md.")
+  endif()
+
   add_library(VidBoxCore SHARED
     ${VIDBOX_COMMON_SOURCES}
     src/vidbox_api.cpp
@@ -83,14 +100,17 @@ if(VIDBOX_ENGINE STREQUAL "windows")
     src/pipeline.cpp
     src/renderer.cpp
     src/input.cpp
-    ${VFX}/nvvfx/src/nvVideoEffectsProxy.cpp
-    ${VFX}/nvvfx/src/nvCVImageProxy.cpp)
+    src/gpu.cpp
+    src/d3dproc.cpp
+    src/amdfg.cpp
+    ${VFX_SOURCES})
 
   # Feature headers (installed by install_feature.ps1) live under features/<name>/include.
   file(GLOB VFX_FEATURE_INCLUDES LIST_DIRECTORIES true ${VFX}/features/*/include)
 
   target_include_directories(VidBoxCore PRIVATE
     src
+    ${TP}
     ${TP}/json
     ${FFMPEG}/include
     ${VFX}/nvvfx/include
@@ -107,7 +127,8 @@ if(VIDBOX_ENGINE STREQUAL "windows")
 
   target_compile_definitions(VidBoxCore PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
-    VIDBOX_VFX_SDK_DIR="${VIDBOX_SDK_FALLBACK}")
+    VIDBOX_VFX_SDK_DIR="${VIDBOX_SDK_FALLBACK}"
+    VIDBOX_HAVE_NVVFX=${VIDBOX_HAVE_NVVFX})
 
   target_link_libraries(VidBoxCore PRIVATE
     d3d11 dxgi d3dcompiler winhttp crypt32 winmm
