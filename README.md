@@ -196,7 +196,7 @@ build\app\VidBox.exe --selftest
 
 Results are written to `%APPDATA%\VidBox\vidbox.log`. On the CUDA path: frame generation and super resolution timings
 at 1080p. On the D3D11 path: the colour conversion and repeated-frame shaders checked against known values, then AMD
-frame generation (FRC) timings at 1080p and how many frames it returned.
+frame generation (FRC) timings at 1080p, how many frames it returned, and that starting FRC doesn't hold up the video.
 
 ## AMD frame generation
 
@@ -214,6 +214,10 @@ can fill any refresh rate, AMD FRC doubles the game's frame rate (a 30 fps game 
 generation panel shows that instead of the output rate choices. Pacing, the jitter buffer, repeated-frame detection and
 audio sync are the same as with VFG. Quality maps to FRC's motion search: Performance searches downscaled frames,
 Balanced full resolution, Quality adds search levels (also used for anything above 1440p).
+
+The first time frame generation starts on a PC, and again after a driver update, the driver compiles FRC's shaders, which
+took about 10 s on a Radeon 8060S. Video keeps playing meanwhile, and the panel shows "Preparing AMD frame generation".
+Later starts load them from the driver's shader cache in under 100 ms.
 
 **GPU path** (Settings > GPU, applies after a restart): *Automatic* uses an NVIDIA RTX GPU if there is one, otherwise the
 D3D11 path (an AMD GPU first). *D3D11* uses AMD frame generation on a PC that has both. *NVIDIA (CUDA)* refuses to start

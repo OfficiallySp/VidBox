@@ -117,8 +117,11 @@ bool AmdFrameGen::Init(int width, int height, int quality, std::string* err) {
     if (!r.Alloc(width, height)) { if (err) *err = "Out of GPU memory"; Shutdown(); return false; }
   if (!out_.Alloc(width, height)) { if (err) *err = "Out of GPU memory"; Shutdown(); return false; }
 
+  // No GpuLock here: the first FRC Init on a PC (and again after a driver update) compiles FRC's shaders, about 10 s on
+  // a Radeon 8060S; later ones load them from the driver's shader cache in 20-60 ms. Holding the lock that long froze
+  // the video. These calls don't use the immediate context: with another thread holding the device's D3D multithread
+  // lock, each of them still ran without waiting (driver 32.0.32029, AMF 1.5.3). Run and Shutdown take the lock.
   double t0 = NowSec();
-  GpuLock lock;
   AMF_RESULT r = g_factory->CreateContext(&context_);
   if (r != AMF_OK) return fail("Create AMF context", r);
   r = context_->InitDX11(GpuDevice(), amf::AMF_DX11_0);

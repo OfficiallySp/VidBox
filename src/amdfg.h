@@ -23,7 +23,8 @@ class AMFSurface;
 class AmdFrameGen : public FrameGenerator {
  public:
   ~AmdFrameGen() override;
-  // quality: 0 Performance, 1 Balanced, 2 Quality (FRC's motion search profile). Takes GpuLock.
+  // quality: 0 Performance, 1 Balanced, 2 Quality (FRC's motion search profile). Doesn't hold GpuLock (see Init), so
+  // it can run on another thread while the engine presents.
   bool Init(int width, int height, int quality, std::string* err);
   void Shutdown();
 
