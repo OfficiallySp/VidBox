@@ -80,6 +80,11 @@ int SavedFormatIndex(const std::vector<CaptureFormat>& fmts) {
   return -1;
 }
 
+// The device DLSS Neural Rendering runs on: the renderer's, on the CUDA path only (NR uses CUDA interop).
+void* NrDevice(App& app) {
+  return gpu::ActiveBackend() == gpu::Backend::Cuda ? app.renderer.NativeDevice() : nullptr;
+}
+
 json BuildState(App& app) {
   const Settings& s = GetSettings();
   json j;
@@ -104,13 +109,16 @@ json BuildState(App& app) {
   bool vfx = VfxInitLibrary(nullptr);
   j["vfxAvailable"] = vfx;
   j["vfxSdkDir"] = vfx ? VfxSdkDir() : std::string();
-  j["vfxBackend"] = vfx ? VfxBackendName() : "";
+  j["vfxStatus"] = VfxSdkDir();  // AMD: the runtime's version, or why it isn't available
+  j["vfxBackend"] = VfxBackendName();
+  j["fgFixedSteps"] = VfxFrameGenFixedSteps();
+  j["srAvailable"] = vfx && VfxHasSuperRes();
   j["gpuBackend"] = gpu::BackendName();
   json modes = json::array();
   for (int i = 0; i < kVsrModeCount; ++i) modes.push_back(kVsrModes[i].name);
   j["vsrModes"] = modes;
   j["nrCompiledIn"] = NrCompiledIn();
-  j["nrAvailable"] = NrCompiledIn() && app.renderer.NativeDevice() != nullptr;
+  j["nrAvailable"] = NrCompiledIn() && NrDevice(app) != nullptr;
   j["nrRuntimePresent"] = NrRuntimePresent();
   j["nrRuntimeDir"] = NrRuntimeDir();
 
@@ -239,6 +247,7 @@ void SetSettings(App& app, const json& values) {
     app.pstats.starvations = 0;
     app.shownStep = -2;
   }
+  if (changed("gpuPath")) app.Toast("Restart VidBox to switch the GPU path", 4.0);
   if (changed("mouseEnabled") && !s.mouseEnabled) app.ReleaseAllInput();
 }
 
@@ -359,7 +368,7 @@ void FinishStart(Engine* e, int result) {
 // Opens the GPU in the host's view: renderer, render stream, pipeline, frame generation runtime.
 bool OpenGpu(App& app, std::string* err) {
   if (!app.renderer.Init(app.view, err)) return false;
-  NrSetDevice(app.renderer.NativeDevice());
+  NrSetDevice(NrDevice(app));
   gpu::SetDevice(app.renderer.GpuDevice());
   app.renderStream = gpu::CreateStream();
   std::string perr;

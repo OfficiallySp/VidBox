@@ -7,6 +7,8 @@ enum class VideoLayout { Fit = 0, Stretch = 1, Original = 2 };
 enum class FgTarget { MatchDisplay = 0, X2 = 1, X3 = 2, X4 = 3, Custom = 4 };
 enum class SrTarget { P1440 = 0, P2160 = 1, Window = 2 };
 enum class SourceMode { Kvm = 0, Capture = 1 };   // GLKVM over the network, or a local capture card
+// Windows: how the video pipeline uses the GPU. Auto = CUDA on NVIDIA, D3D12 compute on anything else.
+enum class GpuPath { Auto = 0, Cuda = 1, D3D12 = 2 };
 
 struct Settings {
   SourceMode mode = SourceMode::Kvm;
@@ -45,8 +47,9 @@ struct Settings {
   bool showStatusBar = true;
   bool showStatsOverlay = false;
   bool toolbarCollapsed = false;
+  GpuPath gpuPath = GpuPath::Auto;  // read when the GPU is opened (at startup)
 
-  // Frame generation (NVIDIA VFG)
+  // Frame generation (NVIDIA VFG, AMD FRC)
   bool fgEnabled = false;
   FgTarget fgTarget = FgTarget::MatchDisplay;
   int fgCustomFps = 120;

@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <vector>
 
 // ------------------------------------------------------------------ App actions
 
@@ -220,6 +222,13 @@ static void EnsureFrameGen(App& app, int w, int h) {
   }
   int q = std::clamp(s.fgQuality, 0, 2);
   int key[3] = {w, h, q};
+  if (app.fg && !app.fg->Ready()) {
+    // The backend stopped producing frames (AMD FRC can): show real frames, and don't retry with the same settings.
+    int failed[3] = {app.fg->Width(), app.fg->Height(), app.fg->Quality()};
+    memcpy(app.fgFailKey, failed, sizeof(failed));
+    app.fg.reset();
+    app.pstats.fgState = "Could not run frame generation (see vidbox.log)";
+  }
   if (app.fg && app.fg->Width() == w && app.fg->Height() == h && app.fg->Quality() == q) {
     app.pstats.fgState = "Active";
     return;
@@ -252,7 +261,12 @@ static void UpdateVideo(App& app) {
   ps.outputFps = app.outRate.Rate(now);
   ps.fgMs = app.fgMs.value;
 
-  if (!s.fgEnabled) {
+  // Without the backend's runtime (no NVIDIA SDK, no AMD driver on the D3D12 path) an enabled setting would only add
+  // the pacing delay, so present as if it were off.
+  bool fgPossible = VfxInitLibrary(nullptr);
+  if (s.fgEnabled && !fgPossible) ps.fgState = "Could not start frame generation: not available on this GPU";
+
+  if (!s.fgEnabled || !fgPossible) {
     // Lowest latency: always show the newest decoded frame.
     ps.addedLatencyMs = 0;
     ps.multiplier = 1;
@@ -290,6 +304,8 @@ static void UpdateVideo(App& app) {
     case FgTarget::X4: M = 4; break;
     case FgTarget::Custom: M = std::clamp(int(std::lround(s.fgCustomFps * interval)), 1, 8); break;
   }
+  // A backend that only makes fixed steps (AMD FRC: the midpoint) sets the rate whatever the target.
+  if (int fixed = VfxFrameGenFixedSteps()) M = fixed;
   ps.multiplier = M ? M : std::max(1, int(std::lround(interval * ps.refreshHz)));
 
   if (s.fgAdaptiveBuffer) {
@@ -350,7 +366,8 @@ static void UpdateVideo(App& app) {
   bool ok = false;
   if (generate) {
     double g0 = NowSec();
-    const GpuImage* out = app.fg->Run(app.pipeline.SlotImage(p.a.slot), app.pipeline.SlotImage(p.b.slot), tq, false);
+    const GpuImage* out =
+        app.fg->Run(app.pipeline.SlotImage(p.a.slot), p.a.id, app.pipeline.SlotImage(p.b.slot), p.b.id, tq, false);
     if (out) {
       ok = app.renderer.UploadVideo(*out, app.renderStream);
       gpu::Sync(app.renderStream);
@@ -627,11 +644,116 @@ void App::Shutdown() {
 
 // ------------------------------------------------------------------ Self test (no KVM needed)
 
+// Reads one pixel of a GPU image.
+static bool ReadPixel(const GpuImage& img, int x, int y, GpuStream st, unsigned char px[4]) {
+  return gpu::Copy1D(px, img.ptr + size_t(y) * img.pitch + size_t(x) * 4, 4, gpu::Copy::DeviceToHost, st) &&
+         gpu::Sync(st);
+}
+
+// The conversion kernels and the frame difference against known values. Returns the number of failures.
+static int SelfTestKernels(GpuStream st) {
+  int failures = 0;
+  auto expect = [&](const char* what, const GpuImage& img, int x, int y, int r, int g, int b) {
+    unsigned char px[4] = {};
+    bool read = ReadPixel(img, x, y, st, px);
+    bool ok = read && std::abs(px[0] - r) <= 2 && std::abs(px[1] - g) <= 2 && std::abs(px[2] - b) <= 2;
+    LogF("selftest: %-34s %s (got %u,%u,%u, want %d,%d,%d)", what, ok ? "ok" : "FAILED", px[0], px[1], px[2], r, g, b);
+    if (!ok) ++failures;
+  };
+  // Host bytes into GPU memory (freed by the caller).
+  auto upload = [&](const std::vector<uint8_t>& buf) {
+    auto* d = static_cast<uint8_t*>(gpu::Alloc(buf.size()));
+    if (d && !gpu::Copy1D(d, buf.data(), buf.size(), gpu::Copy::HostToDevice, st)) {
+      gpu::Free(d);
+      d = nullptr;
+    }
+    if (!d) ++failures;
+    return d;
+  };
+
+  // NV12, limited range: left half white (Y 235), right half black (Y 16), neutral chroma.
+  {
+    const int W = 64, H = 32;
+    std::vector<uint8_t> buf(size_t(W) * H * 3 / 2, 128);
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x) buf[size_t(y) * W + x] = x < W / 2 ? 235 : 16;
+    GpuImage img;
+    uint8_t* d = upload(buf);
+    if (d && img.Alloc(W, H)) {
+      LaunchNv12ToRgba(d, W, d + size_t(W) * H, W, img, ColorParams{true, false}, st);
+      expect("NV12 limited white", img, 4, 4, 255, 255, 255);
+      expect("NV12 limited black", img, W - 4, 4, 0, 0, 0);
+    }
+    if (d) gpu::Free(d);
+    img.Free();
+  }
+  // YUY2, BT.709 limited range red (Y 63, Cb 102, Cr 240).
+  {
+    const int W = 16, H = 8;
+    std::vector<uint8_t> buf(size_t(W) * 2 * H);
+    for (size_t i = 0; i < buf.size(); i += 4) { buf[i] = 63; buf[i + 1] = 102; buf[i + 2] = 63; buf[i + 3] = 240; }
+    GpuImage img;
+    uint8_t* d = upload(buf);
+    if (d && img.Alloc(W, H)) {
+      LaunchPacked422ToRgba(d, W * 2, false, img, ColorParams{true, false}, st);
+      expect("YUY2 BT.709 red", img, 5, 3, 255, 1, 0);
+    }
+    if (d) gpu::Free(d);
+    img.Free();
+  }
+  // Bottom-up BGRX: the first row in memory is the bottom of the picture.
+  {
+    const int W = 8, H = 4;
+    std::vector<uint8_t> buf(size_t(W) * 4 * H, 0);
+    for (int x = 0; x < W; ++x) { buf[size_t(x) * 4 + 0] = 255; buf[size_t(x) * 4 + 3] = 255; }  // memory row 0: blue
+    GpuImage img;
+    uint8_t* d = upload(buf);
+    if (d && img.Alloc(W, H)) {
+      LaunchBgraToRgba(d, W * 4, true, img, st);
+      expect("BGRX bottom-up (bottom row blue)", img, 2, H - 1, 0, 0, 255);
+      expect("BGRX bottom-up (top row black)", img, 2, 0, 0, 0, 0);
+    }
+    if (d) gpu::Free(d);
+    img.Free();
+  }
+  // Repeated-frame detection: identical images, then 40 vs 200 (a luma difference of 160 everywhere).
+  {
+    const int W = 1920, H = 1080;
+    GpuImage a, b;
+    auto* dDiff = static_cast<unsigned long long*>(gpu::Alloc(sizeof(unsigned long long) * 2));
+    if (dDiff && a.Alloc(W, H) && b.Alloc(W, H)) {
+      gpu::Memset2D(a.ptr, a.pitch, 40, size_t(W) * 4, H, st);
+      gpu::Memset2D(b.ptr, b.pitch, 200, size_t(W) * 4, H, st);
+      unsigned long long r[2] = {1, 1};
+      int n = LaunchFrameDiff(a, a, dDiff, st);
+      gpu::Copy1D(r, dDiff, sizeof(r), gpu::Copy::DeviceToHost, st);
+      gpu::Sync(st);
+      bool same = n > 0 && r[0] == 0 && r[1] == 0;
+      n = LaunchFrameDiff(a, b, dDiff, st);
+      gpu::Copy1D(r, dDiff, sizeof(r), gpu::Copy::DeviceToHost, st);
+      gpu::Sync(st);
+      bool diff = n > 0 && r[0] == 160ull * unsigned(n) && r[1] == unsigned(n);
+      LogF("selftest: frame difference                 %s (%d samples, sum %llu, changed %llu)",
+           same && diff ? "ok" : "FAILED", n, r[0], r[1]);
+      if (!same || !diff) ++failures;
+    } else {
+      LogF("selftest: frame difference                 FAILED (out of GPU memory)");
+      ++failures;
+    }
+    if (dDiff) gpu::Free(dDiff);
+    a.Free();
+    b.Free();
+  }
+  return failures;
+}
+
 int RunSelfTest(App& app) {
   LogF("=== self test ===");
   int dev = app.renderer.GpuDevice();
   gpu::SetDevice(dev);
   GpuStream st = app.renderStream;
+  LogF("selftest: %s on %s, GPU backend %s", PlatformName(), app.renderer.AdapterName().c_str(), gpu::BackendName());
+  int failures = SelfTestKernels(st);
   const int W = 1920, H = 1080;
   GpuImage a, b;
   a.Alloc(W, H);
@@ -639,37 +761,50 @@ int RunSelfTest(App& app) {
   gpu::Memset2D(a.ptr, a.pitch, 40, size_t(W) * 4, H, st);
   gpu::Memset2D(b.ptr, b.pitch, 200, size_t(W) * 4, H, st);
   gpu::Sync(st);
-  int failures = 0;
-  LogF("selftest: %s on %s, GPU backend %s", PlatformName(), app.renderer.AdapterName().c_str(), gpu::BackendName());
-  if (!VfxInitLibrary(nullptr)) { LogF("selftest: no frame generation backend"); return 2; }
-  LogF("selftest: frame generation backend %s", VfxBackendName());
 
-  for (int q = 0; q <= 2; ++q) {
+  bool vfx = VfxInitLibrary(nullptr);
+  if (!vfx) LogF("selftest: no frame generation backend (frame generation and super resolution skipped)");
+  else LogF("selftest: frame generation backend %s", VfxBackendName());
+  int fixed = VfxFrameGenFixedSteps();
+  for (int q = 0; vfx && q <= 2; ++q) {
     FrameGen fg;
     std::string err;
     double t0 = NowSec();
     if (!fg.Init(W, H, q, st, &err)) { LogF("selftest: FrameGen q%d init FAILED: %s", q, err.c_str()); ++failures; continue; }
     LogF("selftest: FrameGen q%d init %.0f ms", q, (NowSec() - t0) * 1000);
-    for (int i = 0; i < 5; ++i) { fg.Run(a, b, 0.5f, false); gpu::Sync(st); }  // warm up
-    const int N = 60;
-    t0 = NowSec();
+    // Consecutive frames as the presentation loop feeds them: frame k (id k + 1) is a for even k, b for odd k, and
+    // each run interpolates frame k -> k + 1. The first 5 runs are a warm-up.
+    const int warmup = 5, N = 60;
     const GpuImage* out = nullptr;
-    for (int i = 0; i < N; ++i) out = fg.Run(a, b, float(i % 9 + 1) / 10.0f, false);
+    int produced = 0;
+    for (int k = 0; k < warmup + N; ++k) {
+      if (k == warmup) {
+        gpu::Sync(st);
+        t0 = NowSec();
+      }
+      float t = fixed ? 1.0f / float(fixed) : float(k % 9 + 1) / 10.0f;
+      out = fg.Run(k & 1 ? b : a, uint64_t(k) + 1, k & 1 ? a : b, uint64_t(k) + 2, t, false);
+      if (out && k >= warmup) ++produced;
+      if (k < warmup) gpu::Sync(st);
+    }
     gpu::Sync(st);
     double ms = (NowSec() - t0) * 1000 / N;
     unsigned char px[4] = {};
-    if (out) {
-      gpu::Copy1D(px, out->ptr + (H / 2) * out->pitch + (W / 2) * 4, 4, gpu::Copy::DeviceToHost, st);
-      gpu::Sync(st);
-    }
-    LogF("selftest: FrameGen q%d 1080p: %.2f ms/frame (max %.0f fps), mid pixel %u,%u,%u", q, ms, 1000 / ms, px[0], px[1], px[2]);
-    if (!out) ++failures;
+    if (out) ReadPixel(*out, W / 2, H / 2, st, px);
+    LogF("selftest: FrameGen q%d 1080p: %.2f ms/frame (max %.0f fps), %d/%d generated, mid pixel %u,%u,%u", q, ms,
+         1000 / ms, produced, N, px[0], px[1], px[2]);
+    if (produced < N) ++failures;
   }
 
   // NVIDIA: three representative VSR modes. Other backends: their own modes.
   std::vector<int> modes;
-  if (kVsrModeCount > 10) modes = {3, 21, 23};
-  else for (int i = 0; i < kVsrModeCount; ++i) modes.push_back(kVsrModes[i].value);
+  if (!vfx || !VfxHasSuperRes()) {
+    if (vfx) LogF("selftest: no super resolution on %s (skipped)", VfxBackendName());
+  } else if (kVsrModeCount > 10) {
+    modes = {3, 21, 23};
+  } else {
+    for (int i = 0; i < kVsrModeCount; ++i) modes.push_back(kVsrModes[i].value);
+  }
   for (int m : modes) {
     SuperRes sr;
     std::string err;
@@ -707,6 +842,8 @@ int RunSelfTest(App& app) {
   // DLSS Neural Rendering: only when this build has it and the user has supplied the runtime.
   if (!NrCompiledIn()) {
     LogF("selftest: DLSS NR not in this build (skipped)");
+  } else if (gpu::ActiveBackend() != gpu::Backend::Cuda) {
+    LogF("selftest: DLSS NR needs the CUDA path (skipped)");
   } else if (!NrRuntimePresent()) {
     LogF("selftest: DLSS NR skipped: no nvngx_dlssnr.dll in %s", NrRuntimeDir().c_str());
   } else {
@@ -737,8 +874,10 @@ int RunSelfTest(App& app) {
       if (!ok) ++failures;
     }
   }
-  LogF("=== self test done, %d failure(s) ===", failures);
-  return failures ? 1 : 0;
+  a.Free();
+  b.Free();
+  LogF("=== self test done, %d failure(s)%s ===", failures, vfx ? "" : ", no frame generation backend");
+  return failures ? 1 : vfx ? 0 : 2;
 }
 
 // Lists capture devices and formats, then streams the saved (or first) device through the pipeline for 5 s.

@@ -28,6 +28,8 @@
 static std::string g_name = "Apple VideoToolbox";
 const std::string& VfxSdkDir() { return g_name; }
 const char* VfxBackendName() { return "Apple VideoToolbox"; }
+int VfxFrameGenFixedSteps() { return 0; }
+bool VfxHasSuperRes() { return true; }  // on macOS 26 and later; before that SuperRes::Init says why not
 
 bool VfxInitLibrary(std::string* sdkDirOut) {
   static int state = 0;
@@ -257,7 +259,7 @@ bool FrameGen::Init(int width, int height, int quality, GpuStream, std::string* 
   return true;
 }
 
-const GpuImage* FrameGen::Run(const GpuImage& prev, const GpuImage& next, float t, bool) {
+const GpuImage* FrameGen::Run(const GpuImage& prev, uint64_t, const GpuImage& next, uint64_t, float t, bool) {
   Impl& m = *impl_;
   if (!m.processor) return nullptr;
   const GpuImage* result = nullptr;
@@ -427,7 +429,7 @@ bool FrameGen::Init(int, int, int, GpuStream, std::string* err) {
   if (err) *err = "This build has no frame generation (macOS SDK older than 15.4)";
   return false;
 }
-const GpuImage* FrameGen::Run(const GpuImage&, const GpuImage&, float, bool) { return nullptr; }
+const GpuImage* FrameGen::Run(const GpuImage&, uint64_t, const GpuImage&, uint64_t, float, bool) { return nullptr; }
 
 const VsrModeInfo kVsrModes[] = {{0, "Unavailable", false}};
 const int kVsrModeCount = 1;

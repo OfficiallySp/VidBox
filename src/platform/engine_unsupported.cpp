@@ -70,6 +70,9 @@ json BuildState() {
   j["tearingSupported"] = false;
   j["vfxAvailable"] = false;
   j["vfxSdkDir"] = "";
+  j["vfxStatus"] = "";
+  j["fgFixedSteps"] = 0;
+  j["srAvailable"] = false;
   j["vsrModes"] = json::array();
   j["hasVideo"] = false;
   j["videoMessage"] = {{"title", ""}, {"lines", json::array()}, {"retry", false}};

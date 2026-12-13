@@ -9,15 +9,15 @@ how to build it, and what is still missing or untested.
 |---|---|---|---|---|
 | C API, engine thread | `vidbox_api.cpp` | shared | shared | shared |
 | Sources, pacing, input logic | `core.cpp`, `kvm.cpp`, `kvmaudio.cpp`, `pipeline.cpp`, `decoder.cpp` | shared | shared | shared |
-| GPU memory + kernels (`gpu/gpu.h`) | `gpu/gpu_cuda.cpp` + `gpu/kernels.cu`, or `platform/macos/gpu_metal.mm` | CUDA | CUDA | Metal compute (shared-memory buffers) |
-| H.264 decode | `decoder.cpp` (FFmpeg) | NVDEC | NVDEC | VideoToolbox |
+| GPU memory + kernels (`gpu/gpu.h`) | `gpu/gpu_cuda.cpp` + `gpu/kernels.cu`, `platform/win32/gpu_d3d12.cpp`, or `platform/macos/gpu_metal.mm` | CUDA on NVIDIA, else D3D12 compute (picked at startup, `platform/win32/gpu_select.cpp`) | CUDA | Metal compute (shared-memory buffers) |
+| H.264 decode | `decoder.cpp` (FFmpeg) | NVDEC (CUDA path), D3D12VA (D3D12 path) | NVDEC | VideoToolbox |
 | Video view + input (`host.h`) | `platform/<os>/host_*` | child HWND | child X11 window, XInput2 raw motion | NSView with a CAMetalLayer |
-| Renderer (`renderer.h`) | `platform/<os>/renderer_*` | D3D12 + CUDA interop | OpenGL/GLX + CUDA interop | Metal |
-| DLSS Neural Rendering (`nr.h`) | `platform/win32/nr_ngx.cpp`, `nr_none.cpp` | NGX on D3D12 (optional SDK) | none | none |
+| Renderer (`renderer.h`) | `platform/<os>/renderer_*` | D3D12 (+ CUDA interop on the CUDA path) | OpenGL/GLX + CUDA interop | Metal |
+| DLSS Neural Rendering (`nr.h`) | `platform/win32/nr_ngx.cpp`, `nr_none.cpp` | NGX on D3D12, CUDA path (optional SDK) | none | none |
 | HTTPS / WebSocket (`net.h`) | `platform/win32/net_winhttp.cpp`, `platform/posix/net_openssl.cpp` | WinHTTP | OpenSSL | OpenSSL |
 | Capture card (`capture.h`) | `platform/<os>/capture_*` | Media Foundation | V4L2 | AVFoundation |
 | Audio (`audio.h`) | `platform/win32/audio_wasapi.cpp`, `platform/posix/audio_miniaudio.cpp` | WASAPI | miniaudio (PulseAudio/PipeWire, ALSA) | miniaudio (CoreAudio) |
-| Frame generation, super resolution (`vfx.h`) | `vfx_nvidia.cpp`, `platform/macos/vfx_apple.mm`, `vfx_none.cpp` | NVIDIA Video Effects | NVIDIA Video Effects if built with the Linux SDK, else none | VideoToolbox frame interpolation (macOS 15.4+), super resolution (macOS 26+) |
+| Frame generation, super resolution (`vfx.h`) | `vfx_select.cpp` picks from `vfx_nvidia.cpp`, `platform/win32/vfx_amd.cpp`; `platform/macos/vfx_apple.mm` | NVIDIA Video Effects (CUDA path, optional SDK); AMD FRC frame generation (D3D12 path, runtime in the AMD driver) | NVIDIA Video Effects if built with the Linux SDK, else none | VideoToolbox frame interpolation (macOS 15.4+), super resolution (macOS 26+) |
 | Remembered password | `platform/win32/platform_win32.cpp`, `platform/linux/secret_libsecret.cpp`, `platform/macos/secret_keychain.mm` | DPAPI | Secret Service (libsecret, loaded at run time) | Keychain |
 | Key codes → `KeyboardEvent.code` | `platform/<os>/keymap_*` | scan codes | evdev codes | virtual key codes |
 

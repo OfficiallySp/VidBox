@@ -67,6 +67,7 @@ void Settings::FromJson(const json& j) {
   Get(j, "showStatusBar", showStatusBar);
   Get(j, "showStatsOverlay", showStatsOverlay);
   Get(j, "toolbarCollapsed", toolbarCollapsed);
+  GetEnum(j, "gpuPath", gpuPath);
   Get(j, "fgEnabled", fgEnabled);
   GetEnum(j, "fgTarget", fgTarget);
   Get(j, "fgCustomFps", fgCustomFps);
@@ -109,7 +110,7 @@ json Settings::ToJson() const {
     {"certPin", certPin}, {"autoConnect", autoConnect},
     {"quality", quality}, {"zeroDelay", zeroDelay}, {"vencSmart", vencSmart},
     {"layout", int(layout)}, {"vsync", vsync}, {"showStatusBar", showStatusBar},
-    {"showStatsOverlay", showStatsOverlay}, {"toolbarCollapsed", toolbarCollapsed},
+    {"showStatsOverlay", showStatsOverlay}, {"toolbarCollapsed", toolbarCollapsed}, {"gpuPath", int(gpuPath)},
     {"fgEnabled", fgEnabled}, {"fgTarget", int(fgTarget)}, {"fgCustomFps", fgCustomFps},
     {"fgQuality", fgQuality}, {"fgBufferMs", fgBufferMs}, {"fgAdaptiveBuffer", fgAdaptiveBuffer},
     {"dupThreshold", dupThreshold}, {"dupDetection", dupDetection}, {"fgMaxGapMs", fgMaxGapMs},

@@ -1,31 +1,87 @@
 #include "decoder.h"
 #include "common.h"
 
+#if defined(VIDBOX_GPU_D3D12)
+// Before FFmpeg's D3D12VA header, which includes these inside its extern "C".
+#include <windows.h>
+#include <d3d12.h>
+#include <d3d12sdklayers.h>
+#include <d3d12video.h>
+#endif
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/opt.h>
+#if defined(VIDBOX_GPU_D3D12)
+#include <libavutil/hwcontext_d3d12va.h>
+#endif
 }
 
-#include <cstring>
-
-#if defined(VIDBOX_GPU_CUDA)
-static constexpr AVHWDeviceType kHwType = AV_HWDEVICE_TYPE_CUDA;
-static constexpr AVPixelFormat kHwFormat = AV_PIX_FMT_CUDA;
-static constexpr const char* kHwName = "NVDEC";
-#else
-static constexpr AVHWDeviceType kHwType = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
-static constexpr AVPixelFormat kHwFormat = AV_PIX_FMT_VIDEOTOOLBOX;
-static constexpr const char* kHwName = "VideoToolbox";
+#if defined(VIDBOX_GPU_D3D12)
+#include "platform/win32/gpu_d3d12.h"
 #endif
 
-static enum AVPixelFormat GetHwFormat(AVCodecContext*, const enum AVPixelFormat* fmts) {
+#include <cstdint>
+#include <cstring>
+
+namespace {
+
+// The hardware decoder for the GPU backend in use.
+struct HwKind {
+  AVHWDeviceType type;
+  AVPixelFormat format;
+  const char* name;
+};
+
+HwKind PickHw() {
+#if defined(VIDBOX_GPU_D3D12)
+  if (gpu::ActiveBackend() == gpu::Backend::D3D12) return {AV_HWDEVICE_TYPE_D3D12VA, AV_PIX_FMT_D3D12, "D3D12VA"};
+#endif
+#if defined(VIDBOX_GPU_CUDA)
+  return {AV_HWDEVICE_TYPE_CUDA, AV_PIX_FMT_CUDA, "NVDEC"};
+#else
+  return {AV_HWDEVICE_TYPE_VIDEOTOOLBOX, AV_PIX_FMT_VIDEOTOOLBOX, "VideoToolbox"};
+#endif
+}
+
+// ctx->opaque holds the wanted hardware format (OpenCodec).
+enum AVPixelFormat GetHwFormat(AVCodecContext* ctx, const enum AVPixelFormat* fmts) {
+  auto want = AVPixelFormat(reinterpret_cast<intptr_t>(ctx->opaque));
   for (const enum AVPixelFormat* p = fmts; *p != AV_PIX_FMT_NONE; ++p)
-    if (*p == kHwFormat) return *p;
-  LogF("decoder: %s surface format not offered, using software", kHwName);
+    if (*p == want) return *p;
+  LogF("decoder: %s surface format not offered, using software", av_get_pix_fmt_name(want));
   return fmts[0];
 }
+
+#if defined(VIDBOX_GPU_D3D12)
+// A D3D12VA device on the renderer's ID3D12Device, so decoded textures can be read by our compute queues.
+int CreateD3D12Device(AVBufferRef** out) {
+  ID3D12Device* dev = gpu_d3d12::Device();
+  if (!dev) return AVERROR(ENODEV);
+  AVBufferRef* ref = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D12VA);
+  if (!ref) return AVERROR(ENOMEM);
+  auto* dc = reinterpret_cast<AVHWDeviceContext*>(ref->data);
+  dev->AddRef();
+  static_cast<AVD3D12VADeviceContext*>(dc->hwctx)->device = dev;
+  // FFmpeg releases the device only when it created it; this reference is ours to drop.
+  dc->free = [](AVHWDeviceContext* c) {
+    auto* hc = static_cast<AVD3D12VADeviceContext*>(c->hwctx);
+    if (hc->device) hc->device->Release();
+    hc->device = nullptr;
+  };
+  int r = av_hwdevice_ctx_init(ref);
+  if (r < 0) {
+    av_buffer_unref(&ref);
+    return r;
+  }
+  *out = ref;
+  return 0;
+}
+#endif
+
+}  // namespace
 
 VideoDecoder::~VideoDecoder() { Shutdown(); }
 
@@ -51,7 +107,7 @@ bool VideoDecoder::Init(int gpuDevice, GpuStream stream, std::string* err, Codec
     return false;
   }
   if (OpenCodec(true)) return true;
-  LogF("decoder: %s unavailable, falling back to software decode", kHwName);
+  LogF("decoder: %s unavailable, falling back to software decode", PickHw().name);
   if (OpenCodec(false)) return true;
   if (err) *err = "Could not open an H.264 decoder";
   return false;
@@ -79,22 +135,35 @@ bool VideoDecoder::OpenCodec(bool useHw) {
         types += std::string(av_hwdevice_get_type_name(t)) + " ";
       LogF("decoder: FFmpeg %s, hw device types: %s", av_version_info(), types.c_str());
     }
-    AVDictionary* opts = nullptr;
-    std::string dev;
-#if defined(VIDBOX_GPU_CUDA)
-    av_dict_set(&opts, "primary_ctx", "1", 0);  // share the CUDA primary context with our kernels
-    dev = std::to_string(device_);
+    HwKind hw = PickHw();
+    int r = 0;
+#if defined(VIDBOX_GPU_D3D12)
+    if (hw.type == AV_HWDEVICE_TYPE_D3D12VA) r = CreateD3D12Device(&hwDevice_);
+    else
 #endif
-    int r = av_hwdevice_ctx_create(&hwDevice_, kHwType, dev.empty() ? nullptr : dev.c_str(), opts, 0);
-    av_dict_free(&opts);
+    {
+      AVDictionary* opts = nullptr;
+      std::string dev;
+#if defined(VIDBOX_GPU_CUDA)
+      if (hw.type == AV_HWDEVICE_TYPE_CUDA) {
+        av_dict_set(&opts, "primary_ctx", "1", 0);  // share the CUDA primary context with our kernels
+        dev = std::to_string(device_);
+      }
+#endif
+      r = av_hwdevice_ctx_create(&hwDevice_, hw.type, dev.empty() ? nullptr : dev.c_str(), opts, 0);
+      av_dict_free(&opts);
+    }
     if (r < 0) {
-      // On CUDA a separate context would make NVDEC surfaces unreadable from our kernels; use software instead.
+      // A separate CUDA context or D3D12 device would make the surfaces unreadable from our kernels; use software
+      // instead.
       char e[128];
       av_strerror(r, e, sizeof(e));
-      LogF("decoder: %s device unavailable (%s)", kHwName, e);
+      LogF("decoder: %s device unavailable (%s)", hw.name, e);
       avcodec_free_context(&ctx_);
       return false;
     }
+    hwName_ = hw.name;
+    ctx_->opaque = reinterpret_cast<void*>(intptr_t(hw.format));
     ctx_->hw_device_ctx = av_buffer_ref(hwDevice_);
     ctx_->get_format = GetHwFormat;
     ctx_->extra_hw_frames = 2;
@@ -109,8 +178,7 @@ bool VideoDecoder::OpenCodec(bool useHw) {
     return false;
   }
   hw_ = useHw;
-  hwName_ = kHwName;
-  LogF("decoder: opened %s", useHw ? kHwName : "software");
+  LogF("decoder: opened %s", useHw ? hwName_ : "software");
   return true;
 }
 
@@ -151,7 +219,7 @@ bool VideoDecoder::ConvertFrame(AVFrame* f, GpuImage& out) {
   if (force709_ >= 0) cp.bt709 = force709_ != 0;
 
 #if !defined(VIDBOX_GPU_CUDA)
-  if (f->format == kHwFormat) {
+  if (f->format == AV_PIX_FMT_VIDEOTOOLBOX) {
     // VideoToolbox: bring the (unified-memory) surface into a CPU frame, then take the software path below.
     if (!swFrame_) swFrame_ = av_frame_alloc();
     av_frame_unref(swFrame_);
@@ -174,6 +242,38 @@ bool VideoDecoder::ConvertFrame(AVFrame* f, GpuImage& out) {
     }
     LaunchNv12ToRgba(f->data[0], f->linesize[0], f->data[1], f->linesize[1], out, cp, stream_);
     // The surface goes back to FFmpeg's pool after this returns, so finish reading it now.
+    gpu::Sync(stream_);
+    return true;
+  }
+#endif
+#if defined(VIDBOX_GPU_D3D12)
+  if (f->format == AV_PIX_FMT_D3D12) {
+    AVHWFramesContext* fc = reinterpret_cast<AVHWFramesContext*>(f->hw_frames_ctx->data);
+    if (fc->sw_format != AV_PIX_FMT_NV12) {
+      static bool warned = false;
+      if (!warned) { LogF("decoder: unsupported D3D12 sw_format %s", av_get_pix_fmt_name(fc->sw_format)); warned = true; }
+      return false;
+    }
+    // The decoder signals the frame's fence when its picture is written (and leaves it in COMMON). Copy both planes
+    // into a buffer on our stream after that, then convert.
+    auto* df = reinterpret_cast<AVD3D12VAFrame*>(f->data[0]);
+    gpu_d3d12::Nv12Layout lay = gpu_d3d12::Nv12LayoutOf(df->texture);
+    if (!lay.bytes) return false;
+    if (stageSize_ < lay.bytes) {
+      if (stage_) gpu::Free(stage_);
+      stage_ = static_cast<uint8_t*>(gpu::Alloc(lay.bytes));
+      if (!stage_) { stageSize_ = 0; return false; }
+      stageSize_ = lay.bytes;
+    }
+    unsigned slice = (df->flags & AV_D3D12VA_FRAME_FLAG_TEXTURE_ARRAY) ? unsigned(df->subresource_index) : 0;
+    if (!gpu_d3d12::Wait(stream_, df->sync_ctx.fence, df->sync_ctx.fence_value) ||
+        !gpu_d3d12::CopyNv12ToBuffer(df->texture, slice, stage_, stream_)) {
+      static bool warned = false;
+      if (!warned) { LogF("decoder: could not read a D3D12VA frame"); warned = true; }
+      return false;
+    }
+    LaunchNv12ToRgba(stage_, int(lay.yPitch), stage_ + lay.uvOffset, int(lay.uvPitch), out, cp, stream_);
+    // The texture goes back to FFmpeg's pool after this returns, so finish reading it now.
     gpu::Sync(stream_);
     return true;
   }

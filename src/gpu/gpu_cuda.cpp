@@ -1,7 +1,19 @@
 // gpu.h on CUDA (Windows, Linux).
 #include "gpu.h"
 
-namespace gpu {
+#if defined(VIDBOX_GPU_D3D12)
+// Windows: one of two backends, picked at run time (gpu_backends.h, platform/win32/gpu_select.cpp).
+#include "gpu_backends.h"
+#define VB_CUDA_NS gpu_cuda
+#else
+#define VB_CUDA_NS gpu
+#endif
+
+namespace VB_CUDA_NS {
+
+#if defined(VIDBOX_GPU_D3D12)
+using gpu::Copy;
+#endif
 
 static cudaMemcpyKind Kind(Copy k) {
   switch (k) {
@@ -11,6 +23,9 @@ static cudaMemcpyKind Kind(Copy k) {
   }
 }
 
+#if !defined(VIDBOX_GPU_D3D12)
+Backend ActiveBackend() { return Backend::Cuda; }
+#endif
 const char* BackendName() { return "cuda"; }
 
 bool SetDevice(int device) { return cudaSetDevice(device) == cudaSuccess; }
@@ -67,4 +82,4 @@ bool Memset2D(void* dst, size_t pitch, int value, size_t rowBytes, size_t rows, 
   return cudaMemset2DAsync(dst, pitch, value, rowBytes, rows, s) == cudaSuccess;
 }
 
-}  // namespace gpu
+}  // namespace VB_CUDA_NS

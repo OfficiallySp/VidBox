@@ -277,6 +277,7 @@ void Commit(GpuStream s, id<MTLCommandBuffer> cb) {
 
 namespace gpu {
 
+Backend ActiveBackend() { return Backend::Metal; }
 const char* BackendName() { return "metal"; }
 
 bool SetDevice(int) { return gpu_metal::Device() != nil; }

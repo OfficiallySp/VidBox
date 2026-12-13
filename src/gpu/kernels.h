@@ -4,7 +4,7 @@
 #include <cstdint>
 
 // A pitch-linear RGBA8 image in GPU memory (gpu.h). Implemented in gpu_image.cpp; the Launch* kernels are in
-// kernels.cu (CUDA) or gpu_metal.mm (Metal).
+// kernels.cu (CUDA), platform/win32/gpu_d3d12.cpp (D3D12) or gpu_metal.mm (Metal).
 struct GpuImage {
   uint8_t* ptr = nullptr;
   size_t pitch = 0;

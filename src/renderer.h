@@ -1,6 +1,6 @@
 #pragma once
 // Presents the video in the host's view, paced to the display.
-//   Windows  platform/win32/renderer_d3d12.cpp  D3D12 flip-model swap chain, CUDA-D3D12 interop
+//   Windows  platform/win32/renderer_d3d12.cpp  D3D12 flip-model swap chain; CUDA-D3D12 interop or D3D12 compute
 //   Linux    platform/linux/renderer_gl.cpp     OpenGL (GLX) on the X11 window, CUDA-OpenGL interop
 //   macOS    platform/macos/renderer_metal.mm   Metal on a CAMetalLayer, reading the pipeline's buffers directly
 #include "gpu/kernels.h"
@@ -35,7 +35,7 @@ class Renderer {
   void DrawVideo(float x0, float y0, float x1, float y1);
   void ClearVideo() { hasVideo_ = false; }
 
-  // The GPU the pipeline must use (a CUDA device; 0 on Metal).
+  // The GPU the pipeline must use (a CUDA device; 0 on Metal and on the Windows D3D12 path).
   int GpuDevice() const { return gpuDevice_; }
   const std::string& AdapterName() const { return adapterName_; }
   // The graphics device other GPU stages may share (ID3D12Device* on Windows), else nullptr.

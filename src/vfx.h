@@ -1,20 +1,28 @@
 #pragma once
-// Frame generation and super resolution. One backend is compiled in:
-//   vfx_nvidia.cpp  NVIDIA Video Effects SDK (Video Frame Generation, Video Super Resolution). Windows, and Linux
-//                   when built with the Linux SDK (VIDBOX_NVVFX_DIR).
-//   vfx_apple.mm    VideoToolbox frame processing (frame rate conversion, super resolution). macOS 15.4 and later.
-//   vfx_none.cpp    Neither: both features report themselves unavailable.
+// Frame generation and super resolution, from one of these backends:
+//   vfx_nvidia.cpp           NVIDIA Video Effects SDK (Video Frame Generation, Video Super Resolution), on the CUDA
+//                            path. Windows, and Linux when built with the Linux SDK (VIDBOX_NVVFX_DIR).
+//   platform/win32/vfx_amd.cpp  AMD Advanced Media Framework FRC (frame generation only), on the Windows D3D12 path.
+//   vfx_apple.mm             VideoToolbox frame processing (frame rate conversion, super resolution). macOS 15.4+.
+// macOS compiles vfx_apple.mm alone. Windows and Linux compile vfx_select.cpp, which picks the backend for the GPU
+// path in use (gpu::ActiveBackend) from those built in, or reports both features unavailable.
 #include "gpu/kernels.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
 // Loads the backend's runtime. Returns false if it is missing (the features are then disabled).
 bool VfxInitLibrary(std::string* sdkDirOut);
-// Where the runtime was found, or the backend's name when it has no folder (Apple).
+// Where the runtime was found, or the backend's name when it has no folder (Apple, AMD).
 const std::string& VfxSdkDir();
-// "NVIDIA Video Effects", "Apple VideoToolbox" or "" (none).
+// "NVIDIA Video Effects", "AMD FRC", "Apple VideoToolbox" or "" (none).
 const char* VfxBackendName();
+// 0 if frame generation makes any timestep. Else it only makes the frames at k/N between two inputs (AMD FRC: N = 2,
+// the midpoint), so the output runs at N times the input rate whatever the target.
+int VfxFrameGenFixedSteps();
+// Whether the backend has super resolution (AMD has none).
+bool VfxHasSuperRes();
 
 // Synthesizes a frame between two inputs at timestep t in (0,1).
 class FrameGen {
@@ -27,8 +35,11 @@ class FrameGen {
   int Width() const { return width_; }
   int Height() const { return height_; }
   int Quality() const { return quality_; }
-  // Generates into an internal output image; returns it (valid until the next Run).
-  const GpuImage* Run(const GpuImage& prev, const GpuImage& next, float t, bool shotChange);
+  // Generates into an internal output image; returns it (valid until the next Run). The ids name the inputs' content
+  // (the same picture always comes with the same id, and later pictures have larger ids): a backend that keeps its
+  // own history (AMD) uses them to see whether `prev` is the picture it was given last.
+  const GpuImage* Run(const GpuImage& prev, uint64_t prevId, const GpuImage& next, uint64_t nextId, float t,
+                      bool shotChange);
 
   struct Impl;
 

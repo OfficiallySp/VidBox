@@ -11,8 +11,8 @@ public sealed class EngineState
     public string Platform { get; set; } = "";     // windows | linux | macos
     public bool EngineAvailable { get; set; } = true;
     public bool CanRememberPassword { get; set; } = true;
-    public string VfxBackend { get; set; } = "";   // "NVIDIA Video Effects", "Apple VideoToolbox", "" (none)
-    public string GpuBackend { get; set; } = "";   // cuda | metal
+    public string VfxBackend { get; set; } = "";   // "NVIDIA Video Effects", "AMD FRC", "Apple VideoToolbox", "" (none)
+    public string GpuBackend { get; set; } = "";   // cuda | d3d12 | metal
     public JsonObject Settings { get; set; } = new();
     public bool PasswordSaved { get; set; }
     public bool CertPinned { get; set; }
@@ -25,6 +25,9 @@ public sealed class EngineState
     public bool TearingSupported { get; set; }
     public bool VfxAvailable { get; set; }
     public string VfxSdkDir { get; set; } = "";
+    public string VfxStatus { get; set; } = "";     // AMD: the runtime's version, or why it isn't available
+    public int FgFixedSteps { get; set; }           // >0: frame generation only makes 1/N steps (AMD FRC: 2)
+    public bool SrAvailable { get; set; }
     public List<string> VsrModes { get; set; } = new();
     public bool NrCompiledIn { get; set; }         // this build has DLSS Neural Rendering
     public bool NrAvailable { get; set; }          // ... and a device it can run on

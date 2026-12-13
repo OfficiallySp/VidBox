@@ -1,13 +1,20 @@
-// renderer.h on Direct3D 12 (Windows): flip-model swap chain on the host's HWND, CUDA-D3D12 interop.
+// renderer.h on Direct3D 12 (Windows): flip-model swap chain on the host's HWND.
 //
-// The video texture is a shared D3D12 resource imported into CUDA as external memory. Two shared fences, also
-// imported into CUDA as external semaphores, order the two APIs without CPU waits:
-//   frameFence   signalled by the queue after each frame; CUDA waits for it before overwriting the texture
-//   uploadFence  signalled by CUDA after each upload; the queue waits for it before drawing
-// The device is also used by the DLSS Neural Rendering stage (nr.h), which runs on its own queue.
+// The pipeline runs on one of two GPU paths (gpu.h), picked here at startup from the adapters and Settings::gpuPath:
+//   CUDA   NVIDIA. The video texture is a shared D3D12 resource imported into CUDA as external memory, and the
+//          fences below are imported into CUDA as external semaphores.
+//   D3D12  any other GPU (AMD, Intel). The pipeline runs on this device's compute queues (gpu_d3d12.cpp), which
+//          copy into the video texture themselves.
+// Two fences order the pipeline's uploads and the frames without CPU waits:
+//   frameFence   signalled by the queue after each frame; the upload waits for it before overwriting the texture
+//   uploadFence  signalled after each upload; the queue waits for it before drawing
+// The device is also used by the DLSS Neural Rendering stage (nr.h, CUDA path), which runs on its own queue, and by
+// AMD frame generation (D3D12 path).
 #include "renderer.h"
 #include "common.h"
+#include "gpu_d3d12.h"
 #include "host.h"
+#include "settings.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -18,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 template <typename T>
 static void SafeRelease(T*& p) {
@@ -30,6 +38,7 @@ struct Renderer::Impl {
   HWND hwnd = nullptr;
   IDXGIFactory6* factory = nullptr;
   ID3D12Device* device = nullptr;
+  bool cuda = false;  // the pipeline's GPU path: CUDA interop, else D3D12 compute (gpu_d3d12)
   ID3D12CommandQueue* queue = nullptr;
   IDXGISwapChain3* swap = nullptr;
   HANDLE frameWait = nullptr;
@@ -54,7 +63,7 @@ struct Renderer::Impl {
   UINT64 uploadWaited = 0;  // last value the queue was told to wait for
   cudaExternalSemaphore_t uploadSem = nullptr;
 
-  // video texture shared with CUDA
+  // video texture (shared with CUDA on the CUDA path)
   ID3D12Resource* videoTex = nullptr;
   ID3D12DescriptorHeap* srvHeap = nullptr;
   cudaExternalMemory_t videoMem = nullptr;
@@ -110,6 +119,38 @@ void Renderer::Impl::ReleaseVideo() {
   SafeRelease(videoTex);
 }
 
+// CUDA path: imports the video texture into CUDA as a mapped array.
+static bool ImportVideo(Renderer::Impl& m, const D3D12_RESOURCE_DESC& td) {
+  HANDLE h = nullptr;
+  if (FAILED(m.device->CreateSharedHandle(m.videoTex, nullptr, GENERIC_ALL, nullptr, &h))) {
+    LogF("renderer: CreateSharedHandle failed for the video texture");
+    m.ReleaseVideo();
+    return false;
+  }
+  D3D12_RESOURCE_ALLOCATION_INFO ai = m.device->GetResourceAllocationInfo(0, 1, &td);
+  cudaExternalMemoryHandleDesc md = {};
+  md.type = cudaExternalMemoryHandleTypeD3D12Resource;
+  md.handle.win32.handle = h;
+  md.size = ai.SizeInBytes;
+  md.flags = cudaExternalMemoryDedicated;
+  cudaError_t e = cudaImportExternalMemory(&m.videoMem, &md);
+  CloseHandle(h);
+  if (e == cudaSuccess) {
+    cudaExternalMemoryMipmappedArrayDesc ad = {};
+    ad.formatDesc = cudaCreateChannelDesc(8, 8, 8, 8, cudaChannelFormatKindUnsigned);
+    ad.extent = make_cudaExtent(size_t(td.Width), size_t(td.Height), 0);
+    ad.numLevels = 1;
+    e = cudaExternalMemoryGetMappedMipmappedArray(&m.videoMip, m.videoMem, &ad);
+    if (e == cudaSuccess) e = cudaGetMipmappedArrayLevel(&m.videoArr, m.videoMip, 0);
+  }
+  if (e != cudaSuccess) {
+    LogF("renderer: CUDA could not import the video texture: %s", cudaGetErrorString(e));
+    m.ReleaseVideo();
+    return false;
+  }
+  return true;
+}
+
 Renderer::Renderer() : impl_(std::make_unique<Impl>()) {}
 Renderer::~Renderer() { Shutdown(); }
 
@@ -118,47 +159,68 @@ bool Renderer::Init(VideoHost* host, std::string* err) {
   m.hwnd = static_cast<HWND>(host->NativeView());
   if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&m.factory)))) { if (err) *err = "CreateDXGIFactory2 failed"; return false; }
 
-  // Pick the NVIDIA GPU explicitly (the monitor may be attached to another card).
-  IDXGIAdapter1* chosen = nullptr;
+  // The adapter, picked explicitly (the monitor may be attached to another card): an NVIDIA GPU with CUDA for the
+  // CUDA path, else the first hardware GPU in high-performance order (a discrete card before an integrated one) on
+  // the D3D12 path.
+  struct Adapter {
+    IDXGIAdapter1* a;
+    DXGI_ADAPTER_DESC1 d;
+    int cudaDevice;  // the CUDA device on it (matched by LUID), or -1
+  };
+  std::vector<Adapter> adapters;
+  int cudaCount = 0;
+  if (cudaGetDeviceCount(&cudaCount) != cudaSuccess) cudaCount = 0;
   for (UINT i = 0;; ++i) {
     IDXGIAdapter1* a = nullptr;
     if (m.factory->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) != S_OK) break;
     DXGI_ADAPTER_DESC1 d;
     a->GetDesc1(&d);
     LogF("adapter %u: %s (vendor %04x)", i, Narrow(d.Description).c_str(), d.VendorId);
-    if (!chosen && d.VendorId == 0x10DE && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) { chosen = a; continue; }
-    a->Release();
+    if ((d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || d.VendorId == 0x1414) {  // WARP / Microsoft Basic Render Driver
+      a->Release();
+      continue;
+    }
+    int cudaDevice = -1;
+    for (int c = 0; c < cudaCount && cudaDevice < 0 && d.VendorId == 0x10DE; ++c) {
+      cudaDeviceProp prop = {};
+      if (cudaGetDeviceProperties(&prop, c) == cudaSuccess &&
+          memcmp(prop.luid, &d.AdapterLuid, sizeof(d.AdapterLuid)) == 0)
+        cudaDevice = c;
+    }
+    adapters.push_back({a, d, cudaDevice});
   }
+  GpuPath path = GetSettings().gpuPath;
+  const Adapter* chosen = nullptr;
+  if (path != GpuPath::D3D12) {
+    for (const Adapter& a : adapters)
+      if (a.cudaDevice >= 0) { chosen = &a; break; }
+    if (!chosen && path == GpuPath::Cuda) LogF("renderer: no NVIDIA GPU with CUDA; using the D3D12 path instead");
+  }
+  if (!chosen && !adapters.empty()) chosen = &adapters.front();
   if (!chosen) {
-    if (err) *err = "No NVIDIA GPU found. VidBox needs an RTX 40 or 50 series card for frame generation.";
+    if (err) *err = "No Direct3D 12 GPU found.";
     return false;
   }
-  DXGI_ADAPTER_DESC1 desc;
-  chosen->GetDesc1(&desc);
-  adapterName_ = Narrow(desc.Description);
+  m.cuda = chosen->cudaDevice >= 0;
+  adapterName_ = Narrow(chosen->d.Description);
+  HRESULT hr = D3D12CreateDevice(chosen->a, m.cuda ? D3D_FEATURE_LEVEL_12_0 : D3D_FEATURE_LEVEL_11_0,
+                                 IID_PPV_ARGS(&m.device));
+  gpuDevice_ = m.cuda ? chosen->cudaDevice : 0;
+  for (Adapter& a : adapters) a.a->Release();
+  adapters.clear();
+  chosen = nullptr;
+  if (FAILED(hr)) { if (err) *err = "D3D12CreateDevice failed on " + adapterName_; return false; }
 
-  HRESULT hr = D3D12CreateDevice(chosen, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&m.device));
-  chosen->Release();
-  if (FAILED(hr)) { if (err) *err = "D3D12CreateDevice failed"; return false; }
-
-  // The CUDA device on the same adapter (matched by LUID).
-  gpuDevice_ = -1;
-  int count = 0;
-  cudaGetDeviceCount(&count);
-  for (int i = 0; i < count && gpuDevice_ < 0; ++i) {
-    cudaDeviceProp prop = {};
-    if (cudaGetDeviceProperties(&prop, i) == cudaSuccess &&
-        memcmp(prop.luid, &desc.AdapterLuid, sizeof(desc.AdapterLuid)) == 0)
-      gpuDevice_ = i;
-  }
-  if (gpuDevice_ < 0) {
-    if (err) *err = "CUDA is not available on " + adapterName_ + " (driver too old?)";
+  if (m.cuda) {
+    gpu::UseD3D12(nullptr);
+    cudaSetDevice(gpuDevice_);
+    // FFmpeg's NVDEC shares this primary context and requires blocking-sync scheduling flags.
+    cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
+    cudaFree(nullptr);  // create the primary context now
+  } else if (!gpu::UseD3D12(m.device)) {
+    if (err) *err = "The video pipeline could not start on " + adapterName_ + " (D3D12 compute shaders failed)";
     return false;
   }
-  cudaSetDevice(gpuDevice_);
-  // FFmpeg's NVDEC shares this primary context and requires blocking-sync scheduling flags.
-  cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
-  cudaFree(nullptr);  // create the primary context now
 
   D3D12_COMMAND_QUEUE_DESC qd = {};
   qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -174,14 +236,17 @@ bool Renderer::Init(VideoHost* host, std::string* err) {
   }
   m.list->Close();
   m.fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  if (FAILED(m.device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&m.frameFence))) ||
-      FAILED(m.device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&m.uploadFence)))) {
+  D3D12_FENCE_FLAGS fenceFlags = m.cuda ? D3D12_FENCE_FLAG_SHARED : D3D12_FENCE_FLAG_NONE;
+  if (FAILED(m.device->CreateFence(0, fenceFlags, IID_PPV_ARGS(&m.frameFence))) ||
+      FAILED(m.device->CreateFence(0, fenceFlags, IID_PPV_ARGS(&m.uploadFence)))) {
     if (err) *err = "CreateFence failed";
     return false;
   }
-  m.frameSem = ImportFence(m.device, m.frameFence);
-  m.uploadSem = ImportFence(m.device, m.uploadFence);
-  if (!m.frameSem || !m.uploadSem) { if (err) *err = "CUDA could not import the D3D12 fences"; return false; }
+  if (m.cuda) {
+    m.frameSem = ImportFence(m.device, m.frameFence);
+    m.uploadSem = ImportFence(m.device, m.uploadFence);
+    if (!m.frameSem || !m.uploadSem) { if (err) *err = "CUDA could not import the D3D12 fences"; return false; }
+  }
 
   BOOL allowTearing = FALSE;
   m.factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing));
@@ -216,7 +281,8 @@ bool Renderer::Init(VideoHost* host, std::string* err) {
   hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
   if (FAILED(m.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m.srvHeap)))) { if (err) *err = "CreateDescriptorHeap failed"; return false; }
   m.CreateRenderTargets();
-  LogF("renderer: D3D12 on %s, CUDA device %d, tearing %d", adapterName_.c_str(), gpuDevice_, int(tearing_));
+  if (m.cuda) LogF("renderer: D3D12 on %s, CUDA device %d, tearing %d", adapterName_.c_str(), gpuDevice_, int(tearing_));
+  else LogF("renderer: D3D12 on %s, pipeline on D3D12 compute, tearing %d", adapterName_.c_str(), int(tearing_));
   return true;
 }
 
@@ -229,6 +295,7 @@ void Renderer::Shutdown() {
   m.ReleaseVideo();
   if (m.frameSem) { cudaDestroyExternalSemaphore(m.frameSem); m.frameSem = nullptr; }
   if (m.uploadSem) { cudaDestroyExternalSemaphore(m.uploadSem); m.uploadSem = nullptr; }
+  if (!m.cuda) gpu::UseD3D12(nullptr);  // after the pipeline freed everything; the backend lets go of the device
   m.ReleaseRenderTargets();
   SafeRelease(m.srvHeap);
   SafeRelease(m.rtvHeap);
@@ -242,6 +309,7 @@ void Renderer::Shutdown() {
   SafeRelease(m.queue);
   SafeRelease(m.device);
   SafeRelease(m.factory);
+  m.cuda = false;
   m.frameValue = m.uploadValue = m.uploadWaited = 0;
   for (auto& v : m.allocDone) v = 0;
   hasVideo_ = false;
@@ -305,7 +373,7 @@ Renderer::PresentResult Renderer::Present(bool vsync) {
   m.list->Close();
   m.recording = false;
 
-  // Draw only after CUDA has finished writing the video texture.
+  // Draw only after the upload has finished writing the video texture.
   if (m.uploadValue > m.uploadWaited) {
     m.queue->Wait(m.uploadFence, m.uploadValue);
     m.uploadWaited = m.uploadValue;
@@ -342,42 +410,25 @@ bool Renderer::UploadVideo(const GpuImage& img, GpuStream stream) {
     td.MipLevels = 1;
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     td.SampleDesc.Count = 1;
-    if (FAILED(m.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_SHARED, &td, D3D12_RESOURCE_STATE_COMMON,
-                                                 nullptr, IID_PPV_ARGS(&m.videoTex)))) {
+    D3D12_HEAP_FLAGS heapFlags = m.cuda ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE;
+    if (FAILED(m.device->CreateCommittedResource(&hp, heapFlags, &td, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                 IID_PPV_ARGS(&m.videoTex)))) {
       LogF("renderer: could not create the %dx%d video texture", img.width, img.height);
       return false;
     }
     m.device->CreateShaderResourceView(m.videoTex, nullptr, m.srvHeap->GetCPUDescriptorHandleForHeapStart());
-
-    HANDLE h = nullptr;
-    if (FAILED(m.device->CreateSharedHandle(m.videoTex, nullptr, GENERIC_ALL, nullptr, &h))) {
-      LogF("renderer: CreateSharedHandle failed for the video texture");
-      m.ReleaseVideo();
-      return false;
-    }
-    D3D12_RESOURCE_ALLOCATION_INFO ai = m.device->GetResourceAllocationInfo(0, 1, &td);
-    cudaExternalMemoryHandleDesc md = {};
-    md.type = cudaExternalMemoryHandleTypeD3D12Resource;
-    md.handle.win32.handle = h;
-    md.size = ai.SizeInBytes;
-    md.flags = cudaExternalMemoryDedicated;
-    cudaError_t e = cudaImportExternalMemory(&m.videoMem, &md);
-    CloseHandle(h);
-    if (e == cudaSuccess) {
-      cudaExternalMemoryMipmappedArrayDesc ad = {};
-      ad.formatDesc = cudaCreateChannelDesc(8, 8, 8, 8, cudaChannelFormatKindUnsigned);
-      ad.extent = make_cudaExtent(size_t(img.width), size_t(img.height), 0);
-      ad.numLevels = 1;
-      e = cudaExternalMemoryGetMappedMipmappedArray(&m.videoMip, m.videoMem, &ad);
-      if (e == cudaSuccess) e = cudaGetMipmappedArrayLevel(&m.videoArr, m.videoMip, 0);
-    }
-    if (e != cudaSuccess) {
-      LogF("renderer: CUDA could not import the video texture: %s", cudaGetErrorString(e));
-      m.ReleaseVideo();
-      return false;
-    }
+    if (m.cuda && !ImportVideo(m, td)) return false;
     videoW_ = img.width;
     videoH_ = img.height;
+  }
+
+  if (!m.cuda) {
+    // The copy runs on the pipeline's stream (a compute queue of this device), ordered by the same two fences.
+    if (!gpu_d3d12::Wait(stream, m.frameFence, m.frameValue)) return false;
+    bool ok = gpu_d3d12::CopyImageToTexture(img, m.videoTex, stream);
+    if (!gpu_d3d12::Signal(stream, m.uploadFence, ++m.uploadValue)) return false;
+    if (ok) hasVideo_ = true;
+    return ok;
   }
 
   // Don't overwrite the texture while a submitted frame may still read it.
@@ -415,7 +466,7 @@ double Renderer::RefreshRate() {
 // source pixel contributes (plain bilinear skips pixels and makes text jagged); at 1:1 it returns the exact pixels;
 // when enlarging it stays sharper than bilinear. (Same filter in renderer_gl.cpp and renderer_metal.mm.)
 // The scaler parameters are root constants (b0).
-static const char kBlitHlsl[] = R"(
+static const char kBlitHlsl[] = R"HLSL(
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 V vs(uint id : SV_VertexID) {
   V o;
@@ -453,7 +504,8 @@ float4 ps(V i) : SV_Target {
   }
   return float4(saturate(acc / wsum), 1);
 }
-)";
+)HLSL";
+// shader-check: vert vs frag ps
 
 bool Renderer::Impl::EnsureBlit() {
   if (rootSig && pso) return true;
@@ -531,7 +583,7 @@ void Renderer::DrawVideo(float x0, float y0, float x1, float y1) {
   float cb[4] = {float(videoW_), float(videoH_), std::clamp((x1 - x0) / videoW_, 0.125f, 1.0f),
                  std::clamp((y1 - y0) / videoH_, 0.125f, 1.0f)};
 
-  // CUDA wrote the texture outside D3D12: take it from COMMON for the draw and give it back afterwards.
+  // The upload wrote the texture on another queue (or in CUDA): take it from COMMON for the draw and give it back.
   D3D12_RESOURCE_BARRIER br = {};
   br.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
   br.Transition.pResource = m.videoTex;

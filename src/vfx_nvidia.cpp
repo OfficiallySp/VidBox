@@ -1,9 +1,10 @@
-// vfx.h on the NVIDIA Video Effects SDK (Video Frame Generation, Video Super Resolution).
+// The vfx.h backend on the NVIDIA Video Effects SDK (Video Frame Generation, Video Super Resolution), for the CUDA
+// path (vfx_backend.h).
 //   Windows: the SDK's proxy sources load NVVideoEffects.dll at run time from <exe>\vfx\bin (or the checkout's SDK
 //            in dev builds).
 //   Linux:   linked against the Linux SDK's libraries (VIDBOX_NVVFX_DIR), found at run time through the RPATH
 //            <exe>/vfx/lib.
-#include "vfx.h"
+#include "vfx_backend.h"
 #include "common.h"
 
 #ifdef _WIN32
@@ -22,19 +23,20 @@
 char* g_nvVFXSDKPath = nullptr;
 #endif
 
-static std::string g_sdkDir;
-static std::string g_binDir;
-static std::string g_modelDir;
+namespace {
 
-const std::string& VfxSdkDir() { return g_sdkDir; }
-const char* VfxBackendName() { return "NVIDIA Video Effects"; }
+std::string g_sdkDir;
+std::string g_binDir;
+std::string g_modelDir;
 
-static std::string VfxStatusString(NvCV_Status status) {
+const std::string& NvSdkDir() { return g_sdkDir; }
+
+std::string VfxStatusString(NvCV_Status status) {
   const char* s = NvCV_GetErrorStringFromCode(status);
   return std::string(s ? s : "unknown") + " (" + std::to_string(int(status)) + ")";
 }
 
-bool VfxInitLibrary(std::string* sdkDirOut) {
+bool NvInitLibrary(std::string* sdkDirOut) {
   static int state = 0;  // 0 untried, 1 ok, 2 failed
   if (state == 0) {
     namespace fs = std::filesystem;
@@ -91,7 +93,7 @@ bool VfxInitLibrary(std::string* sdkDirOut) {
   return state == 1;
 }
 
-static NvCVImage Wrap(const GpuImage& g) {
+NvCVImage Wrap(const GpuImage& g) {
   NvCVImage im{};
   NvCVImage_Init(&im, unsigned(g.width), unsigned(g.height), int(g.pitch), g.ptr, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY,
                  NVCV_GPU);
@@ -111,7 +113,17 @@ static NvCVImage Wrap(const GpuImage& g) {
 
 // ------------------------------------------------------------------ Frame generation
 
-struct FrameGen::Impl {
+class NvFrameGen : public FrameGenBackend {
+ public:
+  ~NvFrameGen() override { Shutdown(); }
+  bool Init(int width, int height, int quality, GpuStream stream, std::string* err) override;
+  bool Ready() const override { return fx != nullptr; }
+  const GpuImage* Run(const GpuImage& prev, uint64_t, const GpuImage& next, uint64_t, float t,
+                      bool shotChange) override;
+
+ private:
+  void Shutdown();
+
   NvVFX_Handle fx = nullptr;
   GpuImage out;
   // VFG keeps pointers to these descriptors, so they must outlive every Run.
@@ -119,62 +131,53 @@ struct FrameGen::Impl {
   int failures = 0;
 };
 
-FrameGen::FrameGen() : impl_(std::make_unique<Impl>()) {}
-FrameGen::~FrameGen() { Shutdown(); }
-bool FrameGen::Ready() const { return impl_->fx != nullptr; }
-
-void FrameGen::Shutdown() {
-  if (impl_->fx) NvVFX_DestroyEffect(impl_->fx);
-  impl_->fx = nullptr;
-  impl_->out.Free();
-  width_ = height_ = 0;
-  quality_ = -1;
+void NvFrameGen::Shutdown() {
+  if (fx) NvVFX_DestroyEffect(fx);
+  fx = nullptr;
+  out.Free();
 }
 
-bool FrameGen::Init(int width, int height, int quality, GpuStream stream, std::string* err) {
+bool NvFrameGen::Init(int width, int height, int quality, GpuStream stream, std::string* err) {
   Shutdown();
-  if (!VfxInitLibrary(nullptr)) { if (err) *err = "NVIDIA Video Effects SDK not found"; return false; }
-  Impl& m = *impl_;
-  VFX_CHECK(NvVFX_CreateEffect(NVVFX_FX_VIDEO_FRAME_GENERATION, &m.fx), "Create frame generation");
-  NvVFX_SetString(m.fx, NVVFX_MODEL_DIRECTORY, g_modelDir.c_str());
-  VFX_CHECK(NvVFX_SetCudaStream(m.fx, NVVFX_CUDA_STREAM, stream), "Set stream");
-  VFX_CHECK(NvVFX_SetU32(m.fx, NVVFX_INPUT_WIDTH, unsigned(width)), "Set width");
-  VFX_CHECK(NvVFX_SetU32(m.fx, NVVFX_INPUT_HEIGHT, unsigned(height)), "Set height");
-  VFX_CHECK(NvVFX_SetU32(m.fx, NVVFXVIDEOFRAMEGENERATION_MODE, unsigned(quality)), "Set quality");
-  NvVFX_SetU32(m.fx, NVVFXVIDEOFRAMEGENERATION_AUTOMATIC_SHOT_CHANGE_DETECTION_ENABLED, 1u);
+  VFX_CHECK(NvVFX_CreateEffect(NVVFX_FX_VIDEO_FRAME_GENERATION, &fx), "Create frame generation");
+  NvVFX_SetString(fx, NVVFX_MODEL_DIRECTORY, g_modelDir.c_str());
+  VFX_CHECK(NvVFX_SetCudaStream(fx, NVVFX_CUDA_STREAM, stream), "Set stream");
+  VFX_CHECK(NvVFX_SetU32(fx, NVVFX_INPUT_WIDTH, unsigned(width)), "Set width");
+  VFX_CHECK(NvVFX_SetU32(fx, NVVFX_INPUT_HEIGHT, unsigned(height)), "Set height");
+  VFX_CHECK(NvVFX_SetU32(fx, NVVFXVIDEOFRAMEGENERATION_MODE, unsigned(quality)), "Set quality");
+  NvVFX_SetU32(fx, NVVFXVIDEOFRAMEGENERATION_AUTOMATIC_SHOT_CHANGE_DETECTION_ENABLED, 1u);
   double t0 = NowSec();
-  VFX_CHECK(NvVFX_Load(m.fx), "Load frame generation model");
+  VFX_CHECK(NvVFX_Load(fx), "Load frame generation model");
 
   // Same order as NVIDIA's sample: output image and timestep mode are set after Load.
-  if (!m.out.Alloc(width, height)) { if (err) *err = "Out of GPU memory"; Shutdown(); return false; }
-  m.outIm = Wrap(m.out);
-  VFX_CHECK(NvVFX_SetImage(m.fx, NVVFX_OUTPUT_IMAGE, &m.outIm), "Set output");
+  if (!out.Alloc(width, height)) { if (err) *err = "Out of GPU memory"; Shutdown(); return false; }
+  outIm = Wrap(out);
+  VFX_CHECK(NvVFX_SetImage(fx, NVVFX_OUTPUT_IMAGE, &outIm), "Set output");
   // Timestep mode: we pick the exact instant to synthesize for each display refresh.
-  VFX_CHECK(NvVFX_SetU32(m.fx, NVVFXVIDEOFRAMEGENERATION_FRAME_MULTIPLIER, 0u), "Set timestep mode");
+  VFX_CHECK(NvVFX_SetU32(fx, NVVFXVIDEOFRAMEGENERATION_FRAME_MULTIPLIER, 0u), "Set timestep mode");
   LogF("vfx: frame generation %dx%d quality %d loaded in %.0f ms", width, height, quality, (NowSec() - t0) * 1000);
-  width_ = width;
-  height_ = height;
-  quality_ = quality;
-  m.failures = 0;
+  failures = 0;
   return true;
 }
 
-const GpuImage* FrameGen::Run(const GpuImage& prev, const GpuImage& next, float t, bool shotChange) {
-  Impl& m = *impl_;
-  if (!m.fx) return nullptr;
-  m.in0 = Wrap(prev);
-  m.in1 = Wrap(next);
-  NvVFX_SetImage(m.fx, NVVFX_INPUT_IMAGE_0, &m.in0);
-  NvVFX_SetImage(m.fx, NVVFX_INPUT_IMAGE_1, &m.in1);
-  NvVFX_SetU32(m.fx, NVVFXVIDEOFRAMEGENERATION_SHOT_CHANGE, shotChange ? 1u : 0u);
-  NvVFX_SetF32(m.fx, NVVFXVIDEOFRAMEGENERATION_TIMESTEP, t);
-  NvCV_Status s = NvVFX_Run(m.fx, 1);
+const GpuImage* NvFrameGen::Run(const GpuImage& prev, uint64_t, const GpuImage& next, uint64_t, float t,
+                                bool shotChange) {
+  if (!fx) return nullptr;
+  in0 = Wrap(prev);
+  in1 = Wrap(next);
+  NvVFX_SetImage(fx, NVVFX_INPUT_IMAGE_0, &in0);
+  NvVFX_SetImage(fx, NVVFX_INPUT_IMAGE_1, &in1);
+  NvVFX_SetU32(fx, NVVFXVIDEOFRAMEGENERATION_SHOT_CHANGE, shotChange ? 1u : 0u);
+  NvVFX_SetF32(fx, NVVFXVIDEOFRAMEGENERATION_TIMESTEP, t);
+  NvCV_Status s = NvVFX_Run(fx, 1);
   if (s != NVCV_SUCCESS) {
-    if (m.failures++ < 5) LogF("vfx: frame generation run failed: %s", VfxStatusString(s).c_str());
+    if (failures++ < 5) LogF("vfx: frame generation run failed: %s", VfxStatusString(s).c_str());
     return nullptr;
   }
-  return &m.out;
+  return &out;
 }
+
+}  // namespace
 
 // ------------------------------------------------------------------ Super resolution
 
@@ -201,32 +204,33 @@ const VsrModeInfo kVsrModes[] = {
 };
 const int kVsrModeCount = int(sizeof(kVsrModes) / sizeof(kVsrModes[0]));
 
-struct SuperRes::Impl {
+namespace {
+
+class NvSuperRes : public SuperResBackend {
+ public:
+  ~NvSuperRes() override { Shutdown(); }
+  bool Init(int inW, int inH, int outW, int outH, int mode, GpuStream stream, std::string* err) override;
+  bool Run(const GpuImage& in, GpuImage& out) override;
+
+ private:
+  void Shutdown() {
+    if (fx) NvVFX_DestroyEffect(fx);
+    fx = nullptr;
+  }
+
   NvVFX_Handle fx = nullptr;
   NvCVImage inIm{}, outIm{};
   int failures = 0;
 };
 
-SuperRes::SuperRes() : impl_(std::make_unique<Impl>()) {}
-SuperRes::~SuperRes() { Shutdown(); }
-bool SuperRes::Ready() const { return impl_->fx != nullptr; }
-
-void SuperRes::Shutdown() {
-  if (impl_->fx) NvVFX_DestroyEffect(impl_->fx);
-  impl_->fx = nullptr;
-  mode_ = -1;
-}
-
-bool SuperRes::Init(int inW, int inH, int outW, int outH, int mode, GpuStream stream, std::string* err) {
+bool NvSuperRes::Init(int inW, int inH, int outW, int outH, int mode, GpuStream stream, std::string* err) {
   Shutdown();
-  if (!VfxInitLibrary(nullptr)) { if (err) *err = "NVIDIA Video Effects SDK not found"; return false; }
-  Impl& m = *impl_;
-  VFX_CHECK(NvVFX_CreateEffect(NVVFX_FX_VIDEO_SUPER_RES, &m.fx), "Create super resolution");
-  NvVFX_SetString(m.fx, NVVFX_MODEL_DIRECTORY, g_modelDir.c_str());
-  VFX_CHECK(NvVFX_SetCudaStream(m.fx, NVVFX_CUDA_STREAM, stream), "Set stream");
-  NvVFX_SetU32(m.fx, NVVFX_IMAGE_ENCODING_MODE, NVVFX_IMAGE_ENCODING_RGB8);
-  NvCV_Status s = NvVFX_SetU32(m.fx, NVVFX_QUALITY_LEVEL, unsigned(mode));
-  if (s == NVCV_ERR_SELECTOR) s = NvVFX_SetU32(m.fx, NVVFX_MODE, unsigned(mode));
+  VFX_CHECK(NvVFX_CreateEffect(NVVFX_FX_VIDEO_SUPER_RES, &fx), "Create super resolution");
+  NvVFX_SetString(fx, NVVFX_MODEL_DIRECTORY, g_modelDir.c_str());
+  VFX_CHECK(NvVFX_SetCudaStream(fx, NVVFX_CUDA_STREAM, stream), "Set stream");
+  NvVFX_SetU32(fx, NVVFX_IMAGE_ENCODING_MODE, NVVFX_IMAGE_ENCODING_RGB8);
+  NvCV_Status s = NvVFX_SetU32(fx, NVVFX_QUALITY_LEVEL, unsigned(mode));
+  if (s == NVCV_ERR_SELECTOR) s = NvVFX_SetU32(fx, NVVFX_MODE, unsigned(mode));
   VFX_CHECK(s, "Set super resolution mode");
   // Placeholder images with the right geometry so Load can size its buffers.
   GpuImage tmpIn, tmpOut;
@@ -236,28 +240,37 @@ bool SuperRes::Init(int inW, int inH, int outW, int outH, int mode, GpuStream st
     return false;
   }
   NvCVImage i = Wrap(tmpIn), o = Wrap(tmpOut);
-  NvVFX_SetImage(m.fx, NVVFX_INPUT_IMAGE, &i);
-  NvVFX_SetImage(m.fx, NVVFX_OUTPUT_IMAGE, &o);
-  NvCV_Status ls = NvVFX_Load(m.fx);
+  NvVFX_SetImage(fx, NVVFX_INPUT_IMAGE, &i);
+  NvVFX_SetImage(fx, NVVFX_OUTPUT_IMAGE, &o);
+  NvCV_Status ls = NvVFX_Load(fx);
   tmpIn.Free();
   tmpOut.Free();
   VFX_CHECK(ls, "Load super resolution");
-  inW_ = inW; inH_ = inH; reqW_ = outW; reqH_ = outH; outW_ = outW; outH_ = outH; mode_ = mode;
   LogF("vfx: super resolution %dx%d -> %dx%d mode %d", inW, inH, outW, outH, mode);
   return true;
 }
 
-bool SuperRes::Run(const GpuImage& in, GpuImage& out) {
-  Impl& m = *impl_;
-  if (!m.fx) return false;
-  m.inIm = Wrap(in);
-  m.outIm = Wrap(out);
-  NvVFX_SetImage(m.fx, NVVFX_INPUT_IMAGE, &m.inIm);
-  NvVFX_SetImage(m.fx, NVVFX_OUTPUT_IMAGE, &m.outIm);
-  NvCV_Status s = NvVFX_Run(m.fx, 1);
+bool NvSuperRes::Run(const GpuImage& in, GpuImage& out) {
+  if (!fx) return false;
+  inIm = Wrap(in);
+  outIm = Wrap(out);
+  NvVFX_SetImage(fx, NVVFX_INPUT_IMAGE, &inIm);
+  NvVFX_SetImage(fx, NVVFX_OUTPUT_IMAGE, &outIm);
+  NvCV_Status s = NvVFX_Run(fx, 1);
   if (s != NVCV_SUCCESS) {
-    if (m.failures++ < 5) LogF("vfx: super resolution run failed: %s", VfxStatusString(s).c_str());
+    if (failures++ < 5) LogF("vfx: super resolution run failed: %s", VfxStatusString(s).c_str());
     return false;
   }
   return true;
 }
+
+}  // namespace
+
+const VfxBackend kNvidiaVfx = {
+    "NVIDIA Video Effects",
+    NvInitLibrary,
+    NvSdkDir,
+    0,
+    []() -> std::unique_ptr<FrameGenBackend> { return std::make_unique<NvFrameGen>(); },
+    []() -> std::unique_ptr<SuperResBackend> { return std::make_unique<NvSuperRes>(); },
+};

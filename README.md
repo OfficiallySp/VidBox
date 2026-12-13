@@ -1,8 +1,9 @@
 # VidBox
 
-Native Windows client for the GL.iNet GLKVM and for HDMI capture cards (formerly KVMBox). It replaces the browser and renders on the NVIDIA GPU, adding
+Native Windows client for the GL.iNet GLKVM and for HDMI capture cards (formerly KVMBox). It replaces the browser and renders on the GPU, adding
 NVIDIA Video Frame Generation (VFG) and Video Super Resolution (VSR) for console play, and optionally DLSS 5 Neural
-Rendering (NR).
+Rendering (NR). On AMD and other GPUs it runs on Direct3D 12 instead, with AMD frame generation (AMF FRC) on Radeon
+GPUs.
 
 **Platforms.** Windows is the tested platform. VidBox also builds for Linux (x64, arm64; NVIDIA GPU) and macOS
 (Apple silicon, Intel), with the same engine on platform backends. Linux uses OpenGL, V4L2 and NVDEC. macOS uses
@@ -14,8 +15,12 @@ compile in CI but haven't been run on real hardware yet. See [Linux and macOS](#
 
 ### Hardware
 
-An NVIDIA RTX 40 (Ada) or RTX 50 (Blackwell) GPU with a current driver. These are the GPUs that Video Frame
-Generation supports, and the only CUDA architectures the build targets (`sm_89`, `sm_120`).
+An NVIDIA RTX 40 (Ada) or RTX 50 (Blackwell) GPU with a current driver for NVIDIA frame generation, super resolution
+and Neural Rendering. These are the GPUs that Video Frame Generation supports, and the only CUDA architectures the
+build targets (`sm_89`, `sm_120`).
+
+Any other Direct3D 12 GPU runs VidBox on the D3D12 path (see [AMD and other GPUs](#amd-and-other-gpus-d3d12-path)):
+an AMD Radeon GPU with a current driver adds AMD frame generation.
 
 ### Tools to install
 
@@ -33,6 +38,8 @@ These are excluded by `.gitignore` (license terms or GitHub's file-size limit), 
 until you add them.
 
 #### 1. NVIDIA Video Effects SDK → `sdk\vfx\VideoFX`
+
+Optional: without it the build has no NVIDIA frame generation or super resolution (AMD frame generation needs no SDK).
 
 1. Download the **Windows x64** NVIDIA Video Effects (Maxine VFX) SDK **1.3.0** from NVIDIA
    ([docs and download](https://docs.nvidia.com/maxine/vfx/index.html)). It is under NVIDIA's license and cannot be
@@ -124,8 +131,8 @@ build.cmd --release
 
 This builds into `build-release\` (the normal `build\` is left alone) and packages a standalone app as
 `dist\VidBox-<version>-win64.zip` (about 1.3 GB, mostly NVIDIA's CUDA/TensorRT runtime). The version comes from
-`vcpkg.json`. Users extract the zip and run `VidBox.exe`. Nothing else needs to be installed except an NVIDIA
-driver on an RTX 40/50 GPU.
+`vcpkg.json`. Users extract the zip and run `VidBox.exe`. Nothing else needs to be installed except the GPU driver
+(NVIDIA on an RTX 40/50 GPU, or AMD: AMD frame generation's runtime comes with the AMD driver).
 
 The zip contains:
 
@@ -136,13 +143,33 @@ The zip contains:
 | other `*.dll` | The FFmpeg DLLs the engine uses (found with `dumpbin`) and the Visual C++ runtime (app-local, so no VC++ Redistributable is needed) |
 | `vfx\bin`, `vfx\features` | The Video Effects runtime and only the two features VidBox uses, with NVIDIA's license files |
 | `dlss\` | Empty, with a README. Users put their own `nvngx_dlssnr.dll` here to use Neural Rendering; packaging refuses to include it |
-| `licenses\` | FFmpeg (LGPL), nlohmann/json, the NuGet packages in the app (Avalonia, SkiaSharp, ...) and the vcpkg packages that are statically linked (libdatachannel, OpenSSL, ...) |
+| `licenses\` | FFmpeg (LGPL), nlohmann/json, the AMD AMF headers (MIT), the NuGet packages in the app (Avalonia, SkiaSharp, ...) and the vcpkg packages that are statically linked (libdatachannel, OpenSSL, ...) |
 
 Packaging is done by `scripts\package.ps1`. To check a package, extract it somewhere else and run
 `VidBox.exe --selftest`. The log should show `vfx: SDK ... at <that folder>\vfx` and `0 failure(s)`.
 
 Before publishing a zip, check that NVIDIA's license terms (`vfx\license`) allow you to redistribute the Video
 Effects runtime with your app. FFmpeg is LGPL and is shipped as unmodified shared DLLs, which keeps it replaceable.
+
+## AMD and other GPUs (D3D12 path)
+
+At startup the engine picks one of two GPU paths (Settings → GPU → GPU path; changes apply after a restart):
+
+- **CUDA** (Automatic, on a PC with an NVIDIA GPU that has CUDA): NVDEC, CUDA kernels, NVIDIA frame generation,
+  super resolution and Neural Rendering.
+- **D3D12** (Automatic, on any other GPU): D3D12VA decoding and the conversion kernels as Direct3D 12 compute
+  shaders (`src/platform/win32/gpu_d3d12.cpp`), on the first GPU in high-performance order.
+
+On the D3D12 path, frame generation is AMD's FRC (Advanced Media Framework, the interpolation behind AMD Fluid Motion
+Video), loaded from the AMD driver's `amfrt64.dll`. FRC only makes the frame halfway between two real ones, so the
+output is 2x the game's frame rate whatever the target. There is no super resolution or Neural Rendering on this
+path. On an Intel GPU, or NVIDIA forced onto D3D12, frame generation shows as unavailable.
+
+The D3D12 path has been compile-checked but not yet run on hardware. `VidBox.exe --selftest` checks the conversion
+kernels against known values, then frame generation, on whichever path is active.
+
+`scripts/check-windows.sh` checks the Windows engine from Linux or macOS: it compiles every engine source with
+MinGW-w64, the embedded HLSL with glslang, and the UI.
 
 ## Linux and macOS
 
@@ -210,11 +237,12 @@ build\app\VidBox.exe --capture-test
 | Capture card (CCBox): Media Foundation async source reader | `src/capture.cpp` |
 | Capture card audio: WASAPI input -> default output, delayed to match frame generation | `src/audio.cpp` |
 | GLKVM audio: audio-only WebRTC session on `/pion/ws` (libdatachannel), Opus decoded by FFmpeg | `src/kvmaudio.cpp`, `src/kvm.cpp` |
-| H.264 decode on NVDEC, NV12 to RGBA in CUDA | `src/decoder.cpp`, `src/kernels.cu` |
+| H.264 decode on NVDEC, NV12 to RGBA in CUDA (D3D12 path: D3D12VA, compute shaders) | `src/decoder.cpp`, `src/gpu/kernels.cu`, `src/platform/win32/gpu_d3d12.cpp` |
 | Repeated-frame detection, cadence timestamps, VSR | `src/pipeline.cpp` |
 | VFG timestep interpolation paced to the monitor's refresh | `src/core.cpp` (`UpdateVideo`) |
 | DLSS 5 Neural Rendering (NGX feature 18) on each real frame, after VSR | `src/platform/win32/nr_ngx.cpp`, `src/pipeline.cpp` |
-| D3D12 on the RTX GPU, CUDA/D3D12 interop (shared textures and fences) | `src/platform/win32/renderer_d3d12.cpp` |
+| D3D12 on the RTX GPU, CUDA/D3D12 interop (shared textures and fences); the GPU path is picked here | `src/platform/win32/renderer_d3d12.cpp` |
+| AMD frame generation: AMF FRC on its own D3D11 device, frames shared with D3D12 | `src/platform/win32/vfx_amd.cpp` |
 | Engine thread, video window, C API for the app | `src/vidbox_api.cpp`, `src/core.cpp` |
 | Discord Rich Presence from Xbox Live (OpenXBL for presence and title history, Discord IPC) | `ui/VidBox.UI/Presence/` |
 | UI (Avalonia, VS Code-style workbench) | `ui/VidBox.UI` |

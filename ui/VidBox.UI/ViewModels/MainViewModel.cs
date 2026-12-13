@@ -615,9 +615,15 @@ public sealed partial class MainViewModel : ObservableObject
     // ------------------------------------------------------------------ Frame generation panel
 
     public bool VfxAvailable => _st.VfxAvailable;
+    // Fixed-step frame generation (AMD FRC: the midpoint only) sets the output rate itself.
+    public bool FgFixedRate => _st.FgFixedSteps > 0;
+    public bool FgTargetSelectable => !FgFixedRate;
+    public string FgFixedRateText =>
+        $"AMD FRC generates one frame between each pair of real ones, so the output is {_st.FgFixedSteps}x the game's frame rate.";
     public bool FgEnabled { get => B("fgEnabled"); set => Set("fgEnabled", value); }
     public int FgTargetIndex { get => I("fgTarget"); set { if (value >= 0) Set("fgTarget", value); } }
     public bool FgCustom => I("fgTarget") == 4;
+    public bool FgCustomVisible => FgCustom && FgTargetSelectable;
     public double FgCustomFps { get => I("fgCustomFps"); set => Set("fgCustomFps", (int)Math.Round(value)); }
     public int FgQualityIndex { get => I("fgQuality"); set { if (value >= 0) Set("fgQuality", value); } }
     public double FgBufferMs { get => I("fgBufferMs"); set => Set("fgBufferMs", (int)Math.Round(value)); }
@@ -636,8 +642,9 @@ public sealed partial class MainViewModel : ObservableObject
         ? $"Late frames: {_st.Present.Starvations} (buffer +{_st.Present.ExtraBufferMs:0} ms)"
         : "";
     public bool FgTooSlow => B("fgEnabled") && _st.Present.FgMs > 0.8 * 1000.0 / Math.Max(1.0, _st.Present.RefreshHz);
-    public string FgTooSlowText =>
-        $"Generation takes longer than one refresh at {_st.Present.RefreshHz:0} Hz. Use Balanced, or a 2x/3x target.";
+    public string FgTooSlowText => IsAmd
+        ? $"Generation takes longer than one refresh at {_st.Present.RefreshHz:0} Hz. Use Performance."
+        : $"Generation takes longer than one refresh at {_st.Present.RefreshHz:0} Hz. Use Balanced, or a 2x/3x target.";
     public string LastDiff => $"Last frame difference: {_st.Stats.LastDiff:0.00}";
 
     // ------------------------------------------------------------------ Super resolution panel
@@ -651,19 +658,32 @@ public sealed partial class MainViewModel : ObservableObject
             ? "AI upscaling for the capture card's picture (RTX Video Super Resolution)."
             : "AI upscaling and compression clean-up for the KVM's H.264 stream (RTX Video Super Resolution).";
 
-    // Frame generation and super resolution come from NVIDIA's Video Effects SDK (Windows, Linux) or VideoToolbox (macOS).
+    // Frame generation and super resolution come from NVIDIA's Video Effects SDK (Windows CUDA path, Linux), AMD FRC
+    // (frame generation only, Windows D3D12 path) or VideoToolbox (macOS).
     private bool IsApple => _st.Platform == "macos";
-    public string FgHeader => IsApple ? "FRAME GENERATION" : "NVIDIA VIDEO FRAME GENERATION";
+    private bool IsAmd => _st.GpuBackend == "d3d12";
+    public string FgHeader => IsApple ? "FRAME GENERATION" : IsAmd ? "AMD FRAME GENERATION" : "NVIDIA VIDEO FRAME GENERATION";
     public string SrHeader => IsApple ? "SUPER RESOLUTION" : "NVIDIA VIDEO SUPER RESOLUTION";
     public string VfxMissingText => _st.Platform switch
     {
         "macos" => "Frame generation needs macOS 15.4 or later.",
         "linux" => "This build has no NVIDIA Video Effects SDK for Linux, so frame generation and super resolution are off.",
+        _ when IsAmd => $"{_st.VfxStatus}. AMD frame generation uses AMF's FRC, which comes with the AMD Radeon driver.",
         _ => "NVIDIA Video Effects SDK not found. Frame generation needs the SDK with the nvvfxvideoframegeneration feature installed.",
     };
     public string FgHint => IsApple
         ? "Generates new frames between the console's real ones (VideoToolbox). A 30 fps game is shown at your display's refresh rate."
-        : "Generates new frames between the console's real ones on your RTX GPU. A 30 fps game is shown at your monitor's refresh rate.";
+        : IsAmd
+            ? "Generates a frame between each pair of the console's real ones with AMD FRC (part of the Radeon driver). A 30 fps game is shown at 60 fps."
+            : "Generates new frames between the console's real ones on your RTX GPU. A 30 fps game is shown at your monitor's refresh rate.";
+    public bool SrAvailable => _st.SrAvailable;
+    public string SrUnavailableText => _st.Platform switch
+    {
+        "macos" => "Super resolution needs macOS 26 or later.",
+        "linux" => "This build has no NVIDIA Video Effects SDK for Linux, so super resolution is off.",
+        _ when IsAmd => "Super resolution is NVIDIA RTX Video Super Resolution, which needs an NVIDIA RTX GPU on the CUDA path.",
+        _ => "NVIDIA Video Effects SDK not found. Super resolution needs the SDK with the nvvfxvideosuperres feature installed.",
+    };
     public string SrModeHint => IsCaptureMode
         ? "Uncompressed capture is clean, so the plain modes fit best; \"Streaming artifacts\" modes help with MJPEG. Upscaled frames also feed frame generation, which costs more at 4K."
         : "\"Streaming artifacts\" modes are tuned for compressed video like the KVM's. Upscaled frames also feed frame generation, which costs more at 4K.";
@@ -805,11 +825,21 @@ public sealed partial class MainViewModel : ObservableObject
     public bool CertPinned => _st.CertPinned;
     public string CertText => $"Certificate pinned: {_st.CertPinShort}...";
     public string LogoutText => IsCaptureMode ? "Stop capture (change device or mode)" : "Log out";
-    public string GpuText => $"GPU: {_st.Gpu}";
+    public string GpuText => $"GPU: {_st.Gpu}{(_st.Platform == "windows" ? _st.GpuBackend switch { "cuda" => " (CUDA path)", "d3d12" => " (D3D12 path)", _ => "" } : "")}";
     public string DecoderText => $"Decoder: {(_st.Stats.DecoderName.Length > 0 ? _st.Stats.DecoderName : "-")}";
     public string VfxText => IsApple
         ? $"Frame generation: {(_st.VfxAvailable ? _st.VfxBackend : "unavailable (needs macOS 15.4)")}"
-        : $"NVIDIA VFX SDK: {(_st.VfxAvailable ? _st.VfxSdkDir : "not found")}";
+        : IsAmd
+            ? $"Frame generation: {(_st.VfxAvailable ? $"AMD FRC, {_st.VfxStatus}" : _st.VfxStatus)}"
+            : $"NVIDIA VFX SDK: {(_st.VfxAvailable ? _st.VfxSdkDir : "not found")}";
+
+    // Which GPU path the engine uses on Windows (settings.h GpuPath); read at startup.
+    public bool GpuPathShown => _st.Platform == "windows" && _st.EngineAvailable;
+    public List<string> GpuPathLabels { get; } = ["Automatic", "NVIDIA (CUDA)", "D3D12 (AMD and other GPUs)"];
+    public int GpuPathIndex { get => I("gpuPath"); set { if (value is >= 0 and <= 2) Set("gpuPath", value); } }
+    public string GpuPathHint =>
+        "Automatic uses an NVIDIA GPU with CUDA (NVIDIA frame generation and super resolution) if there is one, otherwise " +
+        "the D3D12 path, with AMD frame generation on Radeon GPUs. Takes effect after a restart.";
 
     // ------------------------------------------------------------------ Discord presence (Settings panel)
 

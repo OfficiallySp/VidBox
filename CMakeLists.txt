@@ -13,8 +13,9 @@ project(VidBox LANGUAGES C CXX)
 #
 # Engine (VIDBOX_ENGINE):
 #   native       the engine, with this platform's backends:
-#                  Windows  D3D12, Media Foundation, WASAPI, WinHTTP, CUDA + NVDEC, NVIDIA Video Effects,
-#                           DLSS Neural Rendering (NGX, optional)
+#                  Windows  D3D12, Media Foundation, WASAPI, WinHTTP, and one of two GPU paths picked at startup:
+#                             CUDA + NVDEC, NVIDIA Video Effects (optional), DLSS Neural Rendering (NGX, optional)
+#                             D3D12 compute + D3D12VA, AMD frame generation (AMF FRC, headers in third_party/amf)
 #                  Linux    OpenGL/GLX on X11, V4L2, miniaudio, OpenSSL, CUDA + NVDEC, NVIDIA Video Effects (optional)
 #                  macOS    Metal, AVFoundation, miniaudio, OpenSSL, VideoToolbox (decode, frame rate conversion,
 #                           super resolution)
@@ -25,7 +26,8 @@ project(VidBox LANGUAGES C CXX)
 #                   third_party/ffmpeg-<os>-<arch> elsewhere (scripts/build-ffmpeg.sh builds a minimal LGPL one).
 #   libdatachannel  and OpenSSL from vcpkg (vcpkg.json), in vcpkg_installed/<VIDBOX_VCPKG_TRIPLET>.
 #   CUDA Toolkit    Windows and Linux.
-#   NVIDIA VFX SDK  Windows: sdk/vfx/VideoFX. Linux: VIDBOX_NVVFX_DIR (optional).
+#   NVIDIA VFX SDK  Optional. Windows: sdk/vfx/VideoFX. Linux: VIDBOX_NVVFX_DIR. Without it there is no NVIDIA frame
+#                   generation or super resolution.
 #   NVIDIA NGX SDK  Windows, optional: VIDBOX_NGX_DIR (default sdk/ngx: include/ and lib/ from NVIDIA's DLSS SDK).
 #                   Without it, DLSS Neural Rendering is left out.
 #   miniaudio       Linux and macOS, downloaded at configure time.
@@ -154,12 +156,24 @@ else()
       src/platform/win32/keymap_win32.cpp
       src/gpu/gpu_cuda.cpp
       src/gpu/kernels.cu
-      src/vfx_nvidia.cpp
-      ${VFX}/nvvfx/src/nvVideoEffectsProxy.cpp
-      ${VFX}/nvvfx/src/nvCVImageProxy.cpp)
-    # Feature headers (installed by install_feature.ps1) live under features/<name>/include.
-    file(GLOB VFX_FEATURE_INCLUDES LIST_DIRECTORIES true ${VFX}/features/*/include)
-    set(VIDBOX_VFX_INCLUDES ${VFX}/nvvfx/include ${VFX_FEATURE_INCLUDES})
+      src/platform/win32/gpu_d3d12.cpp
+      src/platform/win32/gpu_select.cpp
+      src/vfx_select.cpp
+      src/platform/win32/vfx_amd.cpp)
+    list(APPEND VIDBOX_VFX_INCLUDES ${TP})  # amf/ (AMD AMF headers)
+    if(EXISTS ${VFX}/nvvfx/include/nvVideoEffects.h)
+      list(APPEND VIDBOX_ENGINE_SOURCES
+        src/vfx_nvidia.cpp
+        ${VFX}/nvvfx/src/nvVideoEffectsProxy.cpp
+        ${VFX}/nvvfx/src/nvCVImageProxy.cpp)
+      # Feature headers (installed by install_feature.ps1) live under features/<name>/include.
+      file(GLOB VFX_FEATURE_INCLUDES LIST_DIRECTORIES true ${VFX}/features/*/include)
+      list(APPEND VIDBOX_VFX_INCLUDES ${VFX}/nvvfx/include ${VFX_FEATURE_INCLUDES})
+      set(VIDBOX_HAVE_NVVFX ON)
+    else()
+      message(STATUS "NVIDIA Video Effects: off (no SDK in ${VFX}, see README)")
+      set(VFX "")
+    endif()
     # DLSS Neural Rendering through NGX, when NVIDIA's NGX SDK (from the DLSS SDK) is present.
     set(VIDBOX_NGX_DIR ${CMAKE_SOURCE_DIR}/sdk/ngx CACHE PATH "NVIDIA NGX SDK (DLSS SDK include/ and lib/)")
     set(VIDBOX_NGX_LIB ${VIDBOX_NGX_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib)
@@ -195,7 +209,8 @@ else()
       src/platform/posix/net_openssl.cpp
       src/platform/posix/audio_miniaudio.cpp
       src/gpu/gpu_cuda.cpp
-      src/gpu/kernels.cu)
+      src/gpu/kernels.cu
+      src/vfx_select.cpp)
     # NVIDIA's Linux Video Effects SDK, when present (its features are optional on Linux).
     set(VIDBOX_NVVFX_DIR "" CACHE PATH "NVIDIA Video Effects SDK for Linux (optional)")
     if(VIDBOX_NVVFX_DIR AND EXISTS ${VIDBOX_NVVFX_DIR}/include/nvVideoEffects.h)
@@ -205,7 +220,6 @@ else()
       set(VIDBOX_VFX_INCLUDES ${VFX}/include ${VFX_FEATURE_INCLUDES})
       set(VIDBOX_HAVE_NVVFX ON)
     else()
-      list(APPEND VIDBOX_ENGINE_SOURCES src/vfx_none.cpp)
       set(VFX "")
     endif()
   endif()
@@ -234,11 +248,15 @@ else()
     target_compile_definitions(VidBoxCore PRIVATE VIDBOX_GPU_CUDA)
     target_link_libraries(VidBoxCore PRIVATE CUDA::cudart_static)
   endif()
+  if(VIDBOX_HAVE_NVVFX)
+    target_compile_definitions(VidBoxCore PRIVATE VIDBOX_HAVE_NVVFX)
+  endif()
 
   if(WIN32)
-    target_compile_definitions(VidBoxCore PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(VidBoxCore PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
+                               VIDBOX_GPU_D3D12 VIDBOX_HAVE_AMF)
     target_link_libraries(VidBoxCore PRIVATE
-      d3d12 dxgi d3dcompiler winhttp crypt32 winmm mfplat mf mfreadwrite mfuuid ole32 shell32)
+      d3d12 d3d11 dxgi d3dcompiler winhttp crypt32 winmm mfplat mf mfreadwrite mfuuid ole32 shell32)
     if(VIDBOX_HAVE_NGX)
       target_link_libraries(VidBoxCore PRIVATE ${VIDBOX_NGX_LIB} advapi32 version)
     endif()

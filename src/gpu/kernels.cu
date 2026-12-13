@@ -1,5 +1,15 @@
 #include "kernels.h"
 
+#if defined(VIDBOX_GPU_D3D12)
+// Windows: the Launch* functions belong to the CUDA backend (gpu_backends.h, platform/win32/gpu_select.cpp).
+#include "gpu_backends.h"
+#define VB_CUDA_BEGIN namespace gpu_cuda {
+#define VB_CUDA_END }
+#else
+#define VB_CUDA_BEGIN
+#define VB_CUDA_END
+#endif
+
 struct Coeffs { float yScale, yOff, rv, gu, gv, bu, cScale; };
 
 __host__ __device__ static Coeffs MakeCoeffs(ColorParams cp) {
@@ -66,22 +76,6 @@ __global__ void Yuv420Kernel(const uint8_t* __restrict__ y, int yPitch, Plane420
   }
 }
 
-void LaunchNv12ToRgba(const uint8_t* y, int yPitch, const uint8_t* uv, int uvPitch, GpuImage& out, ColorParams cp,
-                      GpuStream s) {
-  dim3 block(16, 16);
-  dim3 grid(((out.width + 1) / 2 + 15) / 16, ((out.height + 1) / 2 + 15) / 16);
-  Plane420 c4 = {uv, uv + 1, uvPitch, uvPitch, 2, (out.width + 1) / 2, (out.height + 1) / 2};
-  Yuv420Kernel<<<grid, block, 0, s>>>(y, yPitch, c4, out.ptr, out.pitch, out.width, out.height, MakeCoeffs(cp));
-}
-
-void LaunchI420ToRgba(const uint8_t* y, int yPitch, const uint8_t* u, int uPitch, const uint8_t* v, int vPitch,
-                      GpuImage& out, ColorParams cp, GpuStream s) {
-  dim3 block(16, 16);
-  dim3 grid(((out.width + 1) / 2 + 15) / 16, ((out.height + 1) / 2 + 15) / 16);
-  Plane420 c4 = {u, v, uPitch, vPitch, 1, (out.width + 1) / 2, (out.height + 1) / 2};
-  Yuv420Kernel<<<grid, block, 0, s>>>(y, yPitch, c4, out.ptr, out.pitch, out.width, out.height, MakeCoeffs(cp));
-}
-
 __global__ void I422Kernel(const uint8_t* __restrict__ y, int yPitch, const uint8_t* __restrict__ up, int uPitch,
                            const uint8_t* __restrict__ vp, int vPitch, uint8_t* out, size_t outPitch, int w, int h,
                            Coeffs c) {
@@ -123,29 +117,6 @@ __global__ void BgraKernel(const uint8_t* __restrict__ src, int pitch, bool bott
   reinterpret_cast<uchar4*>(out + row * outPitch)[x] = make_uchar4(p.z, p.y, p.x, 255);
 }
 
-void LaunchI422ToRgba(const uint8_t* y, int yPitch, const uint8_t* u, int uPitch, const uint8_t* v, int vPitch,
-                      GpuImage& out, ColorParams cp, GpuStream s) {
-  dim3 block(16, 16);
-  dim3 grid(((out.width + 1) / 2 + 15) / 16, (out.height + 15) / 16);
-  I422Kernel<<<grid, block, 0, s>>>(y, yPitch, u, uPitch, v, vPitch, out.ptr, out.pitch, out.width, out.height,
-                                    MakeCoeffs(cp));
-}
-
-void LaunchPacked422ToRgba(const uint8_t* src, int pitch, bool uyvy, GpuImage& out, ColorParams cp, GpuStream s) {
-  dim3 block(16, 16);
-  dim3 grid(((out.width + 1) / 2 + 15) / 16, (out.height + 15) / 16);
-  // YUY2: Y0 U Y1 V    UYVY: U Y0 V Y1
-  int yOff = uyvy ? 1 : 0, uOff = uyvy ? 0 : 1, vOff = uyvy ? 2 : 3;
-  Packed422Kernel<<<grid, block, 0, s>>>(src, pitch, yOff, uOff, vOff, out.ptr, out.pitch, out.width, out.height,
-                                         MakeCoeffs(cp));
-}
-
-void LaunchBgraToRgba(const uint8_t* src, int pitch, bool bottomUp, GpuImage& out, GpuStream s) {
-  dim3 block(16, 16);
-  dim3 grid((out.width + 15) / 16, (out.height + 15) / 16);
-  BgraKernel<<<grid, block, 0, s>>>(src, pitch, bottomUp, out.ptr, out.pitch, out.width, out.height);
-}
-
 static constexpr int kDiffStep = 4;  // sample every 4th pixel in x and y
 
 __global__ void DiffKernel(const uint8_t* a, size_t aPitch, const uint8_t* b, size_t bPitch, int sw, int sh,
@@ -178,6 +149,49 @@ __global__ void DiffKernel(const uint8_t* a, size_t aPitch, const uint8_t* b, si
   }
 }
 
+// ------------------------------------------------------------------ kernels.h
+
+VB_CUDA_BEGIN
+
+void LaunchNv12ToRgba(const uint8_t* y, int yPitch, const uint8_t* uv, int uvPitch, GpuImage& out, ColorParams cp,
+                      GpuStream s) {
+  dim3 block(16, 16);
+  dim3 grid(((out.width + 1) / 2 + 15) / 16, ((out.height + 1) / 2 + 15) / 16);
+  Plane420 c4 = {uv, uv + 1, uvPitch, uvPitch, 2, (out.width + 1) / 2, (out.height + 1) / 2};
+  Yuv420Kernel<<<grid, block, 0, s>>>(y, yPitch, c4, out.ptr, out.pitch, out.width, out.height, MakeCoeffs(cp));
+}
+
+void LaunchI420ToRgba(const uint8_t* y, int yPitch, const uint8_t* u, int uPitch, const uint8_t* v, int vPitch,
+                      GpuImage& out, ColorParams cp, GpuStream s) {
+  dim3 block(16, 16);
+  dim3 grid(((out.width + 1) / 2 + 15) / 16, ((out.height + 1) / 2 + 15) / 16);
+  Plane420 c4 = {u, v, uPitch, vPitch, 1, (out.width + 1) / 2, (out.height + 1) / 2};
+  Yuv420Kernel<<<grid, block, 0, s>>>(y, yPitch, c4, out.ptr, out.pitch, out.width, out.height, MakeCoeffs(cp));
+}
+
+void LaunchI422ToRgba(const uint8_t* y, int yPitch, const uint8_t* u, int uPitch, const uint8_t* v, int vPitch,
+                      GpuImage& out, ColorParams cp, GpuStream s) {
+  dim3 block(16, 16);
+  dim3 grid(((out.width + 1) / 2 + 15) / 16, (out.height + 15) / 16);
+  I422Kernel<<<grid, block, 0, s>>>(y, yPitch, u, uPitch, v, vPitch, out.ptr, out.pitch, out.width, out.height,
+                                    MakeCoeffs(cp));
+}
+
+void LaunchPacked422ToRgba(const uint8_t* src, int pitch, bool uyvy, GpuImage& out, ColorParams cp, GpuStream s) {
+  dim3 block(16, 16);
+  dim3 grid(((out.width + 1) / 2 + 15) / 16, (out.height + 15) / 16);
+  // YUY2: Y0 U Y1 V    UYVY: U Y0 V Y1
+  int yOff = uyvy ? 1 : 0, uOff = uyvy ? 0 : 1, vOff = uyvy ? 2 : 3;
+  Packed422Kernel<<<grid, block, 0, s>>>(src, pitch, yOff, uOff, vOff, out.ptr, out.pitch, out.width, out.height,
+                                         MakeCoeffs(cp));
+}
+
+void LaunchBgraToRgba(const uint8_t* src, int pitch, bool bottomUp, GpuImage& out, GpuStream s) {
+  dim3 block(16, 16);
+  dim3 grid((out.width + 15) / 16, (out.height + 15) / 16);
+  BgraKernel<<<grid, block, 0, s>>>(src, pitch, bottomUp, out.ptr, out.pitch, out.width, out.height);
+}
+
 int LaunchFrameDiff(const GpuImage& a, const GpuImage& b, unsigned long long* result, GpuStream s) {
   int sw = a.width / kDiffStep, sh = a.height / kDiffStep;
   cudaMemsetAsync(result, 0, sizeof(unsigned long long) * 2, s);
@@ -186,3 +200,5 @@ int LaunchFrameDiff(const GpuImage& a, const GpuImage& b, unsigned long long* re
   DiffKernel<<<grid, block, 0, s>>>(a.ptr, a.pitch, b.ptr, b.pitch, sw, sh, result);
   return sw * sh;
 }
+
+VB_CUDA_END

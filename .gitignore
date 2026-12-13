@@ -3,6 +3,7 @@
 /build-release/
 /dist/
 /vcpkg_installed/
+/build-check/
 
 # NVIDIA Video Effects SDK (NVIDIA license; not redistributable here, ~2 GB). See README.
 /sdk/
